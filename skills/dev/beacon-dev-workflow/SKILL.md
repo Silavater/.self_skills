@@ -47,6 +47,7 @@ Use this skill to make repository work auditable through `.beacon/`: plan, desig
 - Every SLICE must have a verification target before implementation.
 - `CURRENT.md` must stay short; history belongs in `done/` or `incidents/`.
 - Completed CURRENT and PART TODO states must be archived.
+- Name PARTs and write `Status:` lines as defined in `references/beacon-artifacts.md` (Naming, Status Vocabulary).
 - If CURRENT conflicts with PLAN, DESIGN, TODO, BACKLOG, done, or incidents, stop and reconcile before implementation.
 
 ## Hard Stops
@@ -78,4 +79,5 @@ Before claiming completion, prove:
 - BACKLOG was not used as execution permission
 - changed Beacon artifacts match their reference responsibilities
 - verification command or manual QA report is named
+- done snapshots start with `Completed: YYYY-MM-DD`
 - incidents were opened/resolved when recovery rules required them
