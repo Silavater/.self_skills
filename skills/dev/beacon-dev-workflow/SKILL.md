@@ -52,7 +52,7 @@ Use this skill to make repository work auditable through `.beacon/`: plan, desig
 
 ## Hard Stops
 
-Stop and ask or open an incident before continuing when:
+Stop and ask (record the question in CURRENT's Waiting On User) or open an incident before continuing when:
 
 - requirements have multiple reasonable interpretations
 - PART design authority is missing

@@ -30,7 +30,9 @@ flowchart LR
 - `CURRENT.md` status `planning-only`: update only PLAN, DESIGN, or TODO.
 - `CURRENT.md` status `active`: read active DESIGN and TODO, then execute only
   CURRENT scope.
-- `CURRENT.md` status `recovering` or `blocked`: read the linked incident first.
+- `CURRENT.md` status `recovering`: read the linked incident first.
+- `CURRENT.md` status `blocked`: read Current Blockers and Waiting On User, and
+  the linked incident when there is one.
 - Missing content is a user question only when product or design intent cannot
   be inferred.
 
