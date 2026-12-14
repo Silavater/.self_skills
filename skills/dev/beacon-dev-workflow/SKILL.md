@@ -36,7 +36,7 @@ Use this skill to make repository work auditable through `.beacon/`: plan, desig
 5. **Execute**: implement only the allowed scope in CURRENT.
 6. **Verify**: run or report the UnitTestCore target and manual QA status.
 7. **Recover**: open an incident when work becomes unsafe, invalid, blocked, drifting, or verification fails non-trivially.
-8. **Archive**: snapshot completed CURRENT/TODO and verification evidence under `.beacon/done/`.
+8. **Archive**: snapshot completed CURRENT/TODO and verification evidence under `.beacon/done/`; when a PART completes, update PLAN and move to the next PART.
 
 ## State Rules
 

@@ -13,6 +13,11 @@ flowchart LR
     Current --> Work["Implement<br/>allowed scope only"]
     Work --> Verify["UnitTestCore<br/>manual QA report"]
     Verify --> Done["done/<br/>evidence archive"]
+    Done --> More{"More slices<br/>in this PART?"}
+    More -->|yes| Todo
+    More -->|no| PartDone["PART done<br/>archive TODO, update PLAN"]
+    PartDone -->|next PART| Plan
+    PartDone -->|none left| Finish["CURRENT planning-only<br/>project complete"]
     Verify -.->|failure or drift| Incident["incidents/<br/>recovery record"]
     Incident -.->|fix-forward| Current
     Incident -.->|reslice| Todo
@@ -33,8 +38,15 @@ flowchart LR
 
 - Finish a slice by verifying, archiving completed CURRENT plus evidence,
   marking the TODO slice done, then promoting the next ready slice if one exists.
-- Finish a PART by keeping `parts/part-XXX/TODO.md` as a compact final index and
-  archiving the full completed TODO snapshot under `done/part-XXX/`.
+- Finish a PART when every slice in its TODO is `done` or `abandoned` (move
+  `deferred` slices to BACKLOG first):
+  1. Archive the full TODO under `done/` (see `beacon-artifacts.md`) and keep the
+     PART's `TODO.md` as a compact final index.
+  2. Set the PART to `done` in PLAN.
+  3. If a `planned` PART remains, take the next one in PLAN order (ask through
+     CURRENT's Waiting On User when the order is unclear), set it to
+     `designing`, and start its DESIGN. Otherwise set CURRENT to
+     `planning-only` and report the project complete.
 - Cross-slice handoff does not need `HANDOFF.md` in V1. Use TODO status, done
   evidence, and the next CURRENT.
 - Multi-agent work uses separate worktrees or branches. Do not represent

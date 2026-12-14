@@ -45,6 +45,11 @@ flowchart LR
     Current --> Work[Implement<br/>allowed scope only]
     Work --> Verify[UnitTestCore<br/>and manual QA]
     Verify --> Done[done/<br/>archive evidence]
+    Done --> More{More slices<br/>in PART?}
+    More -->|yes| Todo
+    More -->|no| PartDone[PART done<br/>update PLAN]
+    PartDone -->|next PART| Plan
+    PartDone -->|all PARTs done| Complete([Project complete])
     Verify -.->|failure| Incident[incidents/<br/>recovery record]
     Incident -.->|fix-forward| Current
     Incident -.->|reslice| Todo
@@ -52,13 +57,15 @@ flowchart LR
 
     classDef action fill:#111827,stroke:#38bdf8,stroke-width:2px,color:#f8fafc
     classDef authority fill:#0f172a,stroke:#60a5fa,stroke-width:3px,color:#f8fafc
+    classDef decision fill:#1f2937,stroke:#f59e0b,stroke-width:3px,color:#fef3c7
     classDef stop fill:#2a1114,stroke:#f87171,stroke-width:3px,color:#fee2e2
     classDef done fill:#10251a,stroke:#34d399,stroke-width:3px,color:#dcfce7
 
     class Plan,Design,Todo,Current authority
     class Work,Verify action
+    class More decision
     class Incident stop
-    class Done done
+    class Done,PartDone,Complete done
 ```
 
 ## Resume Routing
@@ -133,7 +140,11 @@ flowchart TD
     Archive --> TodoDone[Mark slice done in TODO.md]
     TodoDone --> More{More slices in PART?}
     More -->|Yes| Ready
-    More -->|No| PartDone[Archive PART TODO and report]
+    More -->|No| PartDone[Archive PART TODO]
+    PartDone --> PlanDone[PLAN: PART done]
+    PlanDone --> NextPart{Planned PART left?}
+    NextPart -->|Yes| NextDesign[Next PART designing<br/>write its DESIGN.md]
+    NextPart -->|No| Complete([CURRENT planning-only<br/>project complete])
 
     Pass -->|No| Incident[Open or update incident]
     Incident --> Recovery{Recovery path?}
@@ -149,11 +160,11 @@ flowchart TD
     classDef stop fill:#2a1114,stroke:#f87171,stroke-width:3px,color:#fee2e2
     classDef done fill:#10251a,stroke:#34d399,stroke-width:3px,color:#dcfce7
 
-    class Ready,Promote,Current,TodoDone,Redesign authority
+    class Ready,Promote,Current,TodoDone,Redesign,PlanDone,NextDesign authority
     class Execute,Verify action
-    class Pass,More,Recovery decision
+    class Pass,More,Recovery,NextPart decision
     class Incident,Blocked stop
-    class Archive,PartDone done
+    class Archive,PartDone,Complete done
 ```
 
 ## Artifact Authority
@@ -202,6 +213,8 @@ flowchart LR
 - Verification is part of the workflow, not an optional ending.
 - Failed or unsafe work moves through `incidents/` before execution continues.
 - Archive files keep completed evidence out of active planning files.
+- When a PART's last slice is archived, PLAN marks the PART done and the next
+  PART starts again at DESIGN; with no PART left, the project is complete.
 
 ## Current Skill Representation
 
