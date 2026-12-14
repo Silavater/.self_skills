@@ -22,7 +22,8 @@ This reference defines `.beacon/` artifact boundaries. Keep active files short a
     incident-YYYY-MM-DD-part-001-slice-001-short-name.md
   verification/
     manifest.json
-    UnitTestCore.ps1
+    unit_test_core.py
+    results.json
 ```
 
 Do not add optional `decisions/` or `reports/` unless the current project explicitly needs them.
@@ -234,7 +235,7 @@ TODO source: `.beacon/parts/part-001-<slug>/TODO.md#part-001-slice-001-short-nam
 ## Expected Output
 
 ## Verification Plan
-- UnitTestCore: `.beacon/verification/UnitTestCore.ps1 -Part part-001 -Slice slice-001`
+- UnitTestCore: `python .beacon/verification/unit_test_core.py --part part-001 --slice slice-001`
 - Manual QA:
 
 ## Waiting On User
@@ -306,4 +307,4 @@ Incident records for active work failures, wrong assumptions, unsafe diffs, bloc
 
 ## verification/
 
-Holds `manifest.json` and `UnitTestCore.ps1`. See `verification.md`.
+Holds `manifest.json`, the `unit_test_core.py` runner, and its `results.json`. See `verification.md`.

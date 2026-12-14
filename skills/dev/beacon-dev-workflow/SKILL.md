@@ -68,8 +68,8 @@ Stop and ask (record the question in CURRENT's Waiting On User) or open an incid
 - Artifact responsibilities and templates: `references/beacon-artifacts.md`
 - SLICE contract, sizing, split/merge rules: `references/slice-contract.md`
 - Incident V1 and recovery gates: `references/recovery-protocol.md`
-- UnitTestCore V1, manifest, and QA reporting: `references/verification.md`
-- Optional helpers: `scripts/init_beacon.ps1`, `scripts/UnitTestCore.ps1`
+- UnitTestCore, manifest, results, and QA reporting: `references/verification.md`
+- Optional helpers: `scripts/init_beacon.py`, `scripts/unit_test_core.py`
 
 ## Verification
 
