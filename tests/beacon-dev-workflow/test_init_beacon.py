@@ -80,6 +80,15 @@ class InitBeaconTest(unittest.TestCase):
         self.assertEqual(plan.read_text(encoding="utf-8"), "# my plan\n")
         self.assertNotIn("created:", proc.stdout)
 
+    def test_completes_when_output_is_closed_early(self):
+        # Agents often pipe output into `head`; init must still create the whole skeleton.
+        proc = subprocess.Popen([sys.executable, str(SCRIPT), "--root", str(self.root)],
+                                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        proc.stdout.close()
+        self.assertEqual(proc.wait(timeout=60), 0)
+        for name in ("PLAN.md", "CURRENT.md", "BACKLOG.md", "verification/unit_test_core.py"):
+            self.assertTrue((self.beacon / name).is_file(), name)
+
     def test_no_part_folder_is_created(self):
         self.run_init()
         self.assertEqual(list((self.beacon / "parts").iterdir()), [])

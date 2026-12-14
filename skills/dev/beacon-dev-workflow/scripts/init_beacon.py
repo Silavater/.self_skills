@@ -13,6 +13,7 @@ Files are written as UTF-8 without BOM, with LF line endings.
 from __future__ import annotations
 
 import argparse
+import os
 import shutil
 import sys
 from pathlib import Path
@@ -60,8 +61,22 @@ MANIFEST = '{\n  "parts": {}\n}\n'
 GITIGNORE = "results.json\nresults.json.tmp\n"
 
 
+OUTPUT_OPEN = True
+
+
 def say(line: str) -> None:
-    print(line, flush=True)
+    """Print a line. If output was closed early (for example piped into `head`), keep working silently."""
+    global OUTPUT_OPEN
+    if not OUTPUT_OPEN:
+        return
+    try:
+        print(line, flush=True)
+    except (OSError, ValueError):
+        OUTPUT_OPEN = False
+        try:
+            os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
+        except (OSError, ValueError):
+            pass
 
 
 def ensure_folder(path: Path) -> None:

@@ -143,6 +143,17 @@ class UnitTestCoreTest(unittest.TestCase):
         self.run_core("--part", "part-001", "--slice", "slice-002")
         self.assertEqual(set(self.results()["part-001"]), {"slice-001", "slice-002"})
 
+    def test_completes_when_output_is_closed_early(self):
+        # Agents often pipe output into `head`; the run must still finish and record its results.
+        self.write_manifest({"slice-001": {"commands": ["echo one", "echo two"]}})
+        proc = subprocess.Popen(
+            [sys.executable, str(SCRIPT), "--manifest", str(self.manifest), "--part", "part-001", "--slice", "slice-001"],
+            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, cwd=str(self.root),
+        )
+        proc.stdout.close()
+        self.assertEqual(proc.wait(timeout=120), 0)
+        self.assertEqual(self.results()["part-001"]["slice-001"]["status"], "passed")
+
     def test_usage_errors_exit_2(self):
         self.write_manifest({"slice-001": {"commands": ["exit 0"]}})
         self.assertEqual(self.run_core("--slice", "slice-001").returncode, 2)

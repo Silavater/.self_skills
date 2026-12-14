@@ -36,8 +36,22 @@ class ManifestError(Exception):
     """The manifest, or the requested part or slice, cannot be used."""
 
 
+OUTPUT_OPEN = True
+
+
 def say(line: str = "") -> None:
-    print(line, flush=True)
+    """Print a line. If output was closed early (for example piped into `head`), keep working silently."""
+    global OUTPUT_OPEN
+    if not OUTPUT_OPEN:
+        return
+    try:
+        print(line, flush=True)
+    except (OSError, ValueError):
+        OUTPUT_OPEN = False
+        try:
+            os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
+        except (OSError, ValueError):
+            pass
 
 
 def now() -> str:
@@ -167,7 +181,10 @@ def run_command(command: dict, root: Path) -> dict:
         env.update(command["env"])
     started = time.monotonic()
     try:
-        completed = subprocess.run(build_argv(command), cwd=str(cwd), env=env, timeout=command.get("timeout"))
+        completed = subprocess.run(
+            build_argv(command), cwd=str(cwd), env=env, timeout=command.get("timeout"),
+            stdout=None if OUTPUT_OPEN else subprocess.DEVNULL,
+        )
     except subprocess.TimeoutExpired:
         result["status"] = "timeout"
         say(f"FAIL: timed out after {command['timeout']}s")
