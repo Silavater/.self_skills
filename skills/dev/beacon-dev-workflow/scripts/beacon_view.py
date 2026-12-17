@@ -22,9 +22,14 @@ from pathlib import Path
 from urllib.parse import quote
 
 sys.dont_write_bytecode = True  # keep the skill folder free of __pycache__
-from beacon_state import BeaconNotFound, load_state  # noqa: E402
+from beacon_state import BeaconNotFound, clean, load_state, shown  # noqa: E402
 
 RECENT_EVENTS = 15
+DONE_PARTS = 3  # more finished PARTs than this are folded into one line
+OPEN_ITEMS = 8  # longer backlog groups start folded
+STATUS_LENGTH = 28
+SUMMARY_LENGTH = 240
+STATED = ("field", "status")  # dates somebody wrote down as the finish date; the rest are marked as guesses
 # status -> (icon, label, css class)
 STATUS = {
     "done": ("✓", "完成", "good"), "active": ("▶", "進行中", "accent"), "ready": ("◆", "可開工", "accent"),
@@ -38,11 +43,13 @@ STATUS = {
 TAGS = {"decision": "決策", "approval": "核准", "manual-qa": "驗收", "input": "提供"}
 KINDS = {
     "slice-done": ("✓", "SLICE 完成", "good"), "part-done": ("★", "PART 完成", "good"),
+    "slice-stopped": ("⏸", "SLICE 停下", "idle"),
     "incident-open": ("!", "事故開啟", "critical"), "incident-resolved": ("✓", "事故解決", "good"),
     "backlog-raised": ("＋", "BACKLOG", "idle"),
 }
 BACKLOG_OPEN = ("triage", "observing", "promoted", "deferred")
 WEEKDAYS = "一二三四五六日"
+LINK = r"\[([^\]]+)\]\([^)\s]+\)"
 
 CSS = """
 :root{color-scheme:dark light;--page:#0b1020;--surface:#111827;--raised:#172033;--line:#263147;--ink:#e5e7eb;--muted:#94a3b8;
@@ -59,7 +66,7 @@ header{display:flex;flex-wrap:wrap;gap:8px 24px;align-items:flex-start;justify-c
 header .goal{max-width:70ch;margin-top:4px}
 .card{background:var(--surface);border:1px solid var(--line);border-radius:10px;padding:16px 18px;margin-bottom:16px}
 .attention{background:var(--attention);border-color:var(--warning)}
-.grid{display:grid;grid-template-columns:minmax(0,5fr) minmax(0,7fr);gap:16px}@media (max-width:820px){.grid{grid-template-columns:minmax(0,1fr)}}
+.grid{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:0 16px}@media (max-width:820px){.grid{grid-template-columns:minmax(0,1fr)}}
 .tiles{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;margin-bottom:16px}@media (max-width:640px){.tiles{grid-template-columns:repeat(2,minmax(0,1fr))}}
 .tile{background:var(--surface);border:1px solid var(--line);border-radius:10px;padding:10px 14px}.tile b{display:block;font-size:22px;line-height:1.3}
 .status{display:inline-flex;align-items:center;gap:6px;white-space:nowrap;font-size:13px}
@@ -74,9 +81,10 @@ ul.plain{list-style:none;margin:0;padding:0}ul.plain>li{padding:8px 0;border-top
 .part{padding:12px 0;border-top:1px solid var(--line)}.part:first-of-type{border-top:0;padding-top:0}.part.current{border-left:3px solid var(--accent);margin-left:-18px;padding-left:15px}
 .part h4{margin:0;font-size:15px;font-weight:600;overflow-wrap:anywhere}.goal1{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
 details>summary{cursor:pointer;color:var(--muted);font-size:13px}details>summary:hover{color:var(--ink)}.part details{margin-top:8px}
-.slices li{display:grid;grid-template-columns:22px 78px minmax(0,1fr) auto;gap:0 8px;padding:3px 0;border:0;font-size:14px}
+ul.slices{margin-top:6px}ul.slices>li{display:grid;grid-template-columns:18px 72px minmax(0,1fr) auto;gap:0 8px;padding:3px 0;border:0;font-size:14px}
+.slices span{overflow-wrap:anywhere}.folded{padding-bottom:12px;border-bottom:1px solid var(--line);margin-bottom:12px}.folded>.part:first-of-type{padding-top:12px}
 .day{display:grid;grid-template-columns:84px minmax(0,1fr);gap:4px 14px;padding:8px 0;border-top:1px solid var(--line)}.day:first-of-type{border-top:0}
-.event{display:grid;grid-template-columns:22px minmax(0,1fr);gap:0 8px;padding:2px 0}.event .small{overflow-wrap:anywhere}
+.event{display:grid;grid-template-columns:22px minmax(0,1fr);gap:0 8px;padding:2px 0}.event>span{overflow-wrap:anywhere}.grid .event .label{display:block}.day>.small{white-space:nowrap}details>ul.plain{margin-top:8px}
 .checks{margin:6px 0 0;padding-left:0;list-style:none}.checks li{font-size:14px}.checks .off{color:var(--muted)}
 footer{color:var(--muted);font-size:13px;margin-top:24px}
 """
@@ -87,10 +95,27 @@ def esc(text) -> str:
 
 
 def inline(text: str) -> str:
-    """Escape, then show `code` and **bold**; links keep only their text."""
-    safe = esc(re.sub(r"\[([^\]]+)\]\([^)\s]+\)", r"\1", text or ""))
-    safe = re.sub(r"`([^`]+)`", r"<code>\1</code>", safe)
-    return re.sub(r"\*\*([^*]+)\*\*", r"<strong>\1</strong>", safe)
+    """Escape, then show `code`, **bold** and ~~struck~~ text; links keep only their text."""
+    codes: list = []
+
+    def keep(match):  # code is set aside, so marks inside it stay as they are
+        codes.append(f"<code>{esc(match.group(1))}</code>")
+        return f"\0{len(codes) - 1}\0"
+
+    safe = re.sub(r"`([^`]+)`", keep, (text or "").replace("\0", ""))
+    safe = esc(re.sub(LINK, r"\1", safe))
+    safe = re.sub(r"\*\*(.+?)\*\*", r"<strong>\1</strong>", safe)
+    safe = re.sub(r"~~(.+?)~~", r"<s>\1</s>", safe)
+    return re.sub(r"\0(\d+)\0", lambda match: codes[int(match.group(1))], safe)
+
+
+def plain(text: str) -> str:
+    """Escaped words without marks, for attributes."""
+    return esc(clean(re.sub(LINK, r"\1", text or "")))
+
+
+def shorten(text: str, limit: int = SUMMARY_LENGTH) -> str:
+    return text if len(text) <= limit else shown(text[:limit]) + "…"
 
 
 def status_badge(keyword, raw: str = "") -> str:
@@ -99,7 +124,8 @@ def status_badge(keyword, raw: str = "") -> str:
         title = f' title="{esc(raw)}"' if raw and clean_differs(raw, keyword) else ""
         return f'<span class="status {css}"{title}><i aria-hidden="true">{icon}</i><span>{esc(label)}</span></span>'
     text = raw or "未標示"
-    return f'<span class="status idle unknown"><i aria-hidden="true">?</i><span>{esc(text[:60])}</span></span>'
+    cut = text if len(text) <= STATUS_LENGTH else text[:STATUS_LENGTH] + "…"
+    return f'<span class="status idle unknown" title="{esc(text)}"><i aria-hidden="true">?</i><span>{esc(cut)}</span></span>'
 
 
 def clean_differs(raw: str, keyword: str) -> bool:
@@ -122,7 +148,8 @@ class Page:
         self.root = Path(state["root"])
         self.generated = generated
 
-    def link(self, rel_path: str, text: str) -> str:
+    def link(self, rel_path: str, label: str) -> str:
+        """A link to a project file; `label` is HTML that is already escaped."""
         if not rel_path:
             return ""
         target = self.root / rel_path
@@ -130,7 +157,7 @@ class Page:
             href = quote(os.path.relpath(target, self.out).replace(os.sep, "/"))
         except ValueError:  # another drive on Windows
             href = target.as_uri()
-        return f'<a href="{esc(href)}">{esc(text)}</a>'
+        return f'<a href="{esc(href)}">{label}</a>'
 
     def document(self, title: str, body: str) -> str:
         stamp = self.generated.strftime("%Y-%m-%d %H:%M")
@@ -155,15 +182,16 @@ class Page:
         waiting = self.waiting_items()
         tiles = [
             ("PART 完成", f'{stats["partsDone"]}/{stats["parts"]}'), ("SLICE 完成", f'{stats["slicesDone"]}/{stats["slices"]}'),
-            ("等你處理", str(len(waiting))), ("未結事故", str(stats["openIncidents"])),
+            ("未結事故", str(stats["openIncidents"])),
+            ("BACKLOG 待分類／觀察中", str(sum(i["status"] in ("triage", "observing") for i in state["backlog"]))),
         ]
         tiles_html = '<section class="tiles">' + "".join(
             f'<div class="tile"><b class="num">{esc(value)}</b><span class="small muted">{esc(label)}</span></div>' for label, value in tiles
         ) + "</section>"
         body = (
             head + self.waiting_card(waiting) + tiles_html
-            + f'<div class="grid"><div>{self.current_card()}</div><div>{self.parts_card()}</div></div>'
-            + self.timeline_card() + self.backlog_card() + self.warnings_card()
+            + f'<div class="grid"><div>{self.current_card()}{self.incidents_card()}{self.timeline_card()}</div>'
+            + f'<div>{self.parts_card()}{self.backlog_card()}</div></div>' + self.warnings_card()
         )
         return self.document(f'{state["name"]} · Beacon 進度', body)
 
@@ -181,9 +209,14 @@ class Page:
         current = self.state["current"]
         notes = ""
         if current and current["status"] in ("blocked", "recovering"):
-            reasons = "；".join(inline(b) for b in current["blockers"]) or esc(current["statusRaw"])
-            notes = f'<p class="small" style="margin-top:8px">{status_badge(current["status"])} <span class="muted">{reasons}</span></p>'
+            stated = re.sub(r"^\W*[A-Za-z-]+[\s—–:：,，;；-]*", "", current["statusRaw"])  # the words after "blocked"
+            stated = re.sub(r"^[（(](.*)[）)]$", r"\1", stated)
+            reasons = [inline(b) for b in current["blockers"]] or ([esc(stated)] if stated else [])
+            notes = f'<div style="margin-top:8px">{status_badge(current["status"])}<ul class="checks">{"".join(f"<li>{r}</li>" for r in reasons)}</ul></div>'
         if not items and not notes:
+            if current and not current["hasWaiting"]:
+                return ('<section class="card"><h2>等你處理</h2><p class="muted">CURRENT 沒有「Waiting On User」區塊，'
+                        "所以這裡看不出有沒有事情在等你。</p></section>")
             return ('<section class="card"><h2>等你處理</h2><p class="muted"><span class="status good"><i aria-hidden="true">✓</i>'
                     "<span>目前沒有等你處理的事</span></span></p></section>")
         rows = "".join(
@@ -191,21 +224,31 @@ class Page:
             for tag, text in items
         )
         listing = f'<ul class="plain">{rows}</ul>' if rows else ""
-        return f'<section class="card attention"><h2>等你處理 <span class="num">（{len(items)}）</span></h2>{listing}{notes}</section>'
+        heading = f'等你處理 <span class="num">（{len(items)}）</span>' if items else "目前停在這裡"
+        return f'<section class="card attention"><h2>{heading}</h2>{listing}{notes}</section>'
+
+    def incidents_card(self) -> str:
+        rows = [
+            f'<li class="row" style="grid-template-columns:minmax(0,1fr) auto"><div>{self.link(i["path"], inline(i["title"]))}<div class="small muted">'
+            f'{esc(" · ".join(x for x in ("-".join(y for y in (i["part"], i["slice"]) if y), i["opened"] and "開啟 " + i["opened"]) if x))}</div></div>'
+            f'{status_badge(i["status"], i["statusRaw"])}</li>'
+            for i in self.state["incidents"] if i["status"] not in ("resolved", "abandoned")
+        ]
+        return f'<section class="card"><h2>未結事故</h2><ul class="plain">{"".join(rows)}</ul></section>' if rows else ""
 
     def current_card(self) -> str:
         state, current = self.state, self.state["current"]
-        if not current or not (current["part"] and current["slice"]) or current["status"] == "planning-only":
+        if not current or not (current["part"] and (current["slice"] or current["sliceText"])) or current["status"] == "planning-only":
             designing = next((p for p in state["parts"] if p["status"] in ("designing", "active")), None)
             note = f'下一步：{esc(designing["name"])}' if designing else "目前沒有進行中的 SLICE。"
             badge = status_badge(current["status"] if current else None, current["statusRaw"] if current else "")
             return f'<section class="card"><h2>目前進行</h2>{badge}<p class="muted" style="margin-top:8px">{note}</p></section>'
         part = next((p for p in state["parts"] if p["key"] == current["part"]), None)
         item = next((s for s in (part["slices"] if part else []) if s["id"] == current["slice"]), None)
-        title = item["title"] if item and item["title"] else ""
+        title = item["title"] if item and item["title"] else current["sliceText"] if current["sliceText"].lower() != current["slice"] else ""
         goal = current["goal"] or (item["goal"] if item else "")
         blocks = [
-            f'<h2>目前進行</h2><p class="small muted">{esc(part["name"] if part else current["part"])} · {esc(current["slice"])}</p>',
+            f'<h2>目前進行</h2><p class="small muted">{esc(" · ".join(x for x in (part["name"] if part else current["part"], current["slice"]) if x))}</p>',
             f'<h3 style="color:var(--ink);font-size:17px;margin:4px 0 8px">{inline(title)}</h3>' if title else "",
             status_badge(current["status"], current["statusRaw"]),
             f'<p style="margin-top:8px">{inline(goal)}</p>' if goal else "",
@@ -236,7 +279,8 @@ class Page:
 
     def parts_card(self) -> str:
         current_part = (self.state["current"] or {}).get("part")
-        rows = []
+        rows, finished = [], []
+        fold = sum(p["status"] == "done" and p["key"] != current_part for p in self.state["parts"]) > DONE_PARTS
         for part in self.state["parts"]:
             slices = part["slices"]
             done = sum(s["status"] == "done" for s in slices)
@@ -251,11 +295,13 @@ class Page:
                     for s in slices
                 )
                 listing = f'<details{" open" if active else ""}><summary>{len(slices)} 個 SLICE</summary><ul class="plain slices">{lines}</ul></details>'
-            rows.append(
+            (finished if fold and part["status"] == "done" and not active else rows).append(
                 f'<div class="part{" current" if active else ""}"><div class="row" style="grid-template-columns:minmax(0,1fr) auto"><h4>{esc(part["name"])}</h4>'
                 f'{status_badge(part["status"], part["statusRaw"])}</div>'
-                f'<p class="small muted goal1" title="{esc(part["goal"])}">{inline(part["goal"])}</p>{meter(done, len(slices), part["name"])}{listing}</div>'
+                f'<p class="small muted goal1" title="{plain(part["goal"])}">{inline(part["goal"])}</p>{meter(done, len(slices), part["name"])}{listing}</div>'
             )
+        if finished:
+            rows.insert(0, f'<details class="folded"><summary>已完成的 PART（{len(finished)}）</summary>{"".join(finished)}</details>')
         return f'<section class="card"><h2>PART 進度</h2>{"".join(rows) or "<p class=muted>PLAN 裡還沒有 PART。</p>"}</section>'
 
     # --- timeline --------------------------------------------------------------
@@ -263,9 +309,9 @@ class Page:
     def event_row(self, event: dict) -> str:
         icon, label, css = KINDS[event["kind"]]
         where = "-".join(x for x in (event["part"], event["slice"]) if x) if event["kind"] != "part-done" else ""
-        title = self.link(event["path"], event["title"]) if event["path"] else esc(event["title"])
-        guess = "" if event["source"] == "field" else ' <span class="chip">推定</span>' if event["date"] else ""
-        return (f'<div class="event"><span class="{css}" aria-hidden="true">{icon}</span><span><span class="small muted">{esc(label)}'
+        title = self.link(event["path"], inline(event["title"])) if event["path"] else inline(event["title"])
+        guess = "" if event["source"] in STATED or not event["date"] else ' <span class="chip">日期推定</span>'
+        return (f'<div class="event"><span class="{css}" aria-hidden="true">{icon}</span><span><span class="small muted label">{esc(label)}'
                 f'{" · " + esc(where) if where else ""}</span> {title}{guess}</span></div>')
 
     def days(self, events: list) -> str:
@@ -328,7 +374,7 @@ class Page:
                     meta.append("狀態：" + esc((item["statusRaw"] or "未標示")[:60]))
                 out.append(f'<li><div><code>{esc(item["id"] or "—")}</code> <strong>{inline(item["title"])}</strong></div>'
                            f'<div class="small muted">{" · ".join(meta)}</div>'
-                           f'{"<div class=small>" + inline(item["summary"]) + "</div>" if item["summary"] else ""}</li>')
+                           f'{"<div class=small>" + inline(shorten(item["summary"])) + "</div>" if item["summary"] else ""}</li>')
             return f'<ul class="plain">{"".join(out)}</ul>'
 
         blocks = []
@@ -336,8 +382,8 @@ class Page:
             items = [i for i in backlog if i["status"] == status]
             if not items:
                 continue
-            label = STATUS[status][1] if status else "狀態未辨識"
-            opened = status in ("triage", "observing") and len(items) <= 20
+            label = STATUS[status][1] if status else "狀態未標示"
+            opened = status in ("triage", "observing") and len(items) <= OPEN_ITEMS
             blocks.append(f'<details{" open" if opened else ""} style="margin-top:8px"><summary>{esc(label)}（{len(items)}）</summary>{rows(items)}</details>')
         return f'<section class="card"><h2>BACKLOG</h2>{"".join(blocks)}<p class="small" style="margin-top:10px">{self.link(".beacon/BACKLOG.md", "BACKLOG.md")}</p></section>'
 
@@ -352,10 +398,14 @@ class Page:
                 f"<details><summary>展開</summary><ul class=\"plain small\">{lines}{rest}</ul></details></section>")
 
     def warning_text(self, w: dict) -> str:
-        file = self.link(w["file"], w["file"].replace(".beacon/", "", 1)) if w["file"] else ""
+        file = self.link(w["file"], esc(w["file"].replace(".beacon/", "", 1)))
         code = w["code"]
         if code == "unknown-status":
             return f'{file}：{esc(w["where"])} 的狀態「{esc(w["raw"][:80])}」不在標準用詞裡'
+        if code == "archived-not-done":
+            return f'{file}：{esc(w["where"])} 已經封存到 done/，清單卻還寫「{esc(w["raw"][:80])}」'
+        if code == "open-slice-in-done-part":
+            return f'{file}：{esc(w["where"])} 還寫著「{esc(w["raw"][:80])}」，但它的 PART 已標示完成'
         if code == "part-not-in-plan":
             return f"{file}：有這個資料夾，但 PLAN 的表格沒有列"
         if code == "part-folder-missing":

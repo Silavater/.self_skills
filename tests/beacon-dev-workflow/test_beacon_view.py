@@ -12,9 +12,28 @@ from pathlib import Path
 
 sys.dont_write_bytecode = True
 from test_beacon_state import FORMAT_2, make_project  # noqa: E402  (same folder, added by discover -s)
+import beacon_view  # noqa: E402  (test_beacon_state puts scripts/ on the path)
 
 REPO = Path(__file__).resolve().parents[2]
 SCRIPTS = REPO / "skills" / "dev" / "beacon-dev-workflow" / "scripts"
+
+
+class TextTest(unittest.TestCase):
+    def test_marks(self):
+        for text, html in [
+            ("no `__pycache__` here", "no <code>__pycache__</code> here"),
+            ("**use `a|b` now** and ~~not this~~", "<strong>use <code>a|b</code> now</strong> and <s>not this</s>"),
+            ("`**kwargs` and `<b>`", "<code>**kwargs</code> and <code>&lt;b&gt;</code>"),
+            ("see [the plan](PLAN.md)", "see the plan"),
+            ("a < b & c", "a &lt; b &amp; c"),
+        ]:
+            with self.subTest(text=text):
+                self.assertEqual(beacon_view.inline(text), html)
+        self.assertEqual(beacon_view.plain('**a** `b` "c"'), "a b &quot;c&quot;")
+
+    def test_shortened_text_has_no_open_mark(self):
+        self.assertEqual(beacon_view.shorten("abc `def ghi` jkl", 8), "abc def…")
+        self.assertEqual(beacon_view.shorten("short", 8), "short")
 
 
 class BeaconViewTest(unittest.TestCase):
@@ -82,6 +101,63 @@ class BeaconViewTest(unittest.TestCase):
         html = self.page()
         for text in ("format 1", "格式提醒", "ruled", "日期不明", "1 份封存檔沒有"):
             self.assertIn(text, html)
+
+    def test_guessed_dates_are_marked_and_stated_ones_are_not(self):
+        self.render(FORMAT_2)
+        self.assertNotIn("日期推定", self.page("history.html"))
+        files = dict(FORMAT_2)
+        files["done/part-002-login/part-002-slice-001-done-current.md"] = "# x\n\nChecked on 2026-01-12.\n"
+        self.render(files)  # the TODO still states the date
+        self.assertNotIn("日期推定", self.page("history.html"))
+        files["parts/part-002-login/TODO.md"] = files["parts/part-002-login/TODO.md"].replace("done — 2026-01-12, def5678", "done")
+        self.render(files)
+        self.assertEqual(self.page("history.html").count("日期推定"), 1)
+
+    def test_current_without_a_slice_id_is_still_shown(self):
+        files = dict(FORMAT_2)
+        files["CURRENT.md"] = "# CURRENT\n\nPart: part-002\nSlice: 重畫登入流程\nStatus: active\n"
+        self.render(files)
+        self.assertIn("重畫登入流程", self.page())
+        self.assertNotIn("目前沒有進行中的 SLICE", self.page())
+
+    def test_top_card_does_not_claim_more_than_it_knows(self):
+        files = {k: v for k, v in FORMAT_2.items() if not k.startswith("incidents")}
+        quiet = files["CURRENT.md"].split("## Waiting On User")[0]
+        for current, shown, hidden in [
+            (quiet.replace("blocked — waiting for a decision", "active"), "看不出有沒有事情在等你", "目前沒有等你處理的事"),
+            (quiet.replace("blocked — waiting", "active") + "## Waiting On User\nNone\n", "目前沒有等你處理的事", "看不出有沒有事情在等你"),
+            (quiet, "<li>waiting for a decision</li>", "等你處理"),
+        ]:
+            with self.subTest(shown=shown):
+                self.render({**files, "CURRENT.md": current})
+                self.assertIn(shown, self.page())
+                self.assertNotIn(hidden, self.page())
+
+    def test_open_incidents_are_listed(self):
+        self.render(FORMAT_2)
+        self.assertIn("<h2>未結事故</h2>", self.page())
+        files = {**FORMAT_2, "incidents/incident-2026-01-13-part-002-slice-002-text.md": "# Incident: button text\n\nStatus: resolved\n"}
+        self.render(files)
+        self.assertNotIn("<h2>未結事故</h2>", self.page())
+
+    def test_many_finished_parts_are_folded(self):
+        self.render(FORMAT_2)
+        self.assertNotIn("已完成的 PART", self.page())
+        rows = "".join(f"| part-{n:03}-old | done — 2025-12-{n - 90:02} | Old work {n} | x | y |\n" for n in range(100, 104))
+        self.render({**FORMAT_2, "PLAN.md": FORMAT_2["PLAN.md"] + rows})
+        html = self.page()
+        self.assertIn("已完成的 PART（5）", html)
+        self.assertLess(html.index("Old work 103"), html.index("Login form with"))  # folded first, then the current PART
+
+    def test_shelved_work_and_contradictions_are_shown(self):
+        files = dict(FORMAT_2)
+        files["done/part-002-login/part-002-slice-003-shelved-current.md"] = "# Shelved\n"
+        files["parts/part-002-login/TODO.md"] = files["parts/part-002-login/TODO.md"].replace(
+            "Status: planned", "Status: deferred — 2026-01-21").replace("Status: done — 2026-01-12, def5678", "Status: active")
+        proc = self.render(files)
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertIn("SLICE 停下", self.page())
+        self.assertIn("已經封存到 done/", self.page())
 
     def test_impossible_date_does_not_break_the_page(self):
         files = dict(FORMAT_2)

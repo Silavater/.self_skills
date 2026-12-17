@@ -182,6 +182,15 @@ class StatusTest(unittest.TestCase):
         ("closed-superseded. The fix moved", "incident", "resolved", None),
         ("觀察中，等再次發生", "backlog", "observing", None),
         ("登記，之後再說", "backlog", "triage", None),
+        ("[x] done (commit abc)", "slice", "done", None),
+        ("~~planned~~ **done** 2026-03-02", "slice", "done", "2026-03-02"),
+        ("superseded by slice-004", "slice", "abandoned", None),
+        ("superseded", "backlog", "dropped", None),
+        ("in-discussion (owner)", "backlog", "triage", None),
+        ("watch", "backlog", "observing", None),
+        ("design-partial", "part", "designing", None),
+        ("候選 — 等排程", "slice", "planned", None),
+        ("候選", "backlog", "triage", None),
     ]
 
     def test_known_spellings(self):
@@ -202,7 +211,7 @@ class Format2Test(BeaconStateTest):
         self.assertEqual((state["format"], state["goal"]), (2, "Ship the login page."))
         self.assertEqual([(p["key"], p["status"]) for p in state["parts"]],
                          [("part-001", "done"), ("part-002", "active"), ("part-003", "planned")])
-        self.assertEqual(state["parts"][1]["goal"], "Login form with a | b choice")
+        self.assertEqual(state["parts"][1]["goal"], "Login form with `a | b` choice")
         self.assertEqual([(s["id"], s["status"], s["title"]) for s in state["parts"][0]["slices"]],
                          [("slice-001", "done", "Create the repo")])
         self.assertEqual([s["status"] for s in state["parts"][1]["slices"]], ["done", "active", "planned"])
@@ -244,7 +253,196 @@ class Format2Test(BeaconStateTest):
         self.assertEqual((event["date"], event["source"]), ("2026-01-12", "status"))
 
 
+class SliceSpellingTest(unittest.TestCase):
+    def one(self, text):
+        slices = beacon_state.parse_slices(text, "part-001")
+        self.assertEqual(len(slices), 1, slices)
+        item = slices[0]
+        return item["id"], item["title"], item["status"], item["date"]
+
+    def test_status_at_the_end_of_the_heading(self):
+        cases = [
+            ("## slice-001 — Import — DONE", ("slice-001", "Import", "done", None)),
+            ("### slice-A：Trace（step 1）— [x] done 2026-01-08（commit abc）", ("slice-a", "Trace（step 1）", "done", "2026-01-08")),
+            ("### part-001-slice-002: Queue - blocked (writer)", ("slice-002", "Queue", "blocked", None)),
+            ("### slice-003 — DONE", ("slice-003", "", "done", None)),
+            ("### slice-004: Export ✅", ("slice-004", "Export", "done", None)),
+            ("### slice-005 — Later — [ ]", ("slice-005", "Later", "planned", None)),
+        ]
+        for heading, expected in cases:
+            with self.subTest(heading=heading):
+                self.assertEqual(self.one(heading + "\n\n- [x] step\n"), expected)
+
+    def test_title_words_are_not_taken_for_a_status(self):
+        for heading, title in [("### slice-001: Publish — done right", "Publish — done right"),
+                               ("### slice-002: Order it well-done", "Order it well-done"),
+                               ("### slice-003: Blocked users list", "Blocked users list")]:
+            with self.subTest(heading=heading):
+                self.assertEqual(self.one(heading + "\n")[1:3], (title, None))
+
+    def test_unclear_heading_status_keeps_its_text(self):
+        item = beacon_state.parse_slices("## slice-D — Writer — [x] code done (owner check pending)\n", "part-001")[0]
+        self.assertEqual((item["title"], item["status"], item["statusRaw"]), ("Writer", None, "code done (owner check pending)"))
+
+    def test_status_field_wins_over_the_heading(self):
+        self.assertEqual(self.one("### slice-001: Import — done\n\nStatus: active\n"), ("slice-001", "Import — done", "active", None))
+
+    def test_quoted_status_with_the_date_in_the_label(self):
+        self.assertEqual(self.one("## slice-A — Notes\n> **狀態（2026-01-17）**：**DONE**——works\n")[2:], ("done", "2026-01-17"))
+        self.assertEqual(self.one("## slice-B — Core\n> **狀態：DONE（2026-01-18）**：deployed\n")[2:], ("done", "2026-01-18"))
+        self.assertEqual(self.one("## slice-C — Engine\n狀態機設計：done later\n")[2], None)
+
+    def test_sub_slices_are_separate_and_nested_notes_are_not(self):
+        text = ("## slice-007 — Gate\nStatus: done\n\n### slice-007 wrap-up\nnotes\n\n"
+                "## slice-007-recovery — Fix\nStatus: active\n\n## slice-005-alt.1 — Study\nStatus: planned\n")
+        self.assertEqual([(s["id"], s["status"]) for s in beacon_state.parse_slices(text, "part-001")],
+                         [("slice-007", "done"), ("slice-007-recovery", "active"), ("slice-005-alt.1", "planned")])
+
+    def test_goal_under_its_own_heading(self):
+        item = beacon_state.parse_slices("## slice-0 — Probe\n### Goal\nLearn what\nworks.\n### Scope\n- x\n", "part-001")[0]
+        self.assertEqual(item["goal"], "Learn what works.")
+
+
+class DisplayTextTest(BeaconStateTest):
+    def test_markdown_marks_survive(self):
+        files = dict(FORMAT_2)
+        files["CURRENT.md"] = files["CURRENT.md"].replace("- [x] markup", "- [x] no `__pycache__` in **scripts**")
+        files["parts/part-002-login/TODO.md"] = files["parts/part-002-login/TODO.md"].replace("Login form", "Run `x.py`")
+        state = self.load(files)
+        self.assertEqual(state["current"]["scope"][0]["text"], "no `__pycache__` in **scripts**")
+        self.assertEqual(state["parts"][1]["slices"][1]["title"], "Run `x.py`")
+
+    def test_wrapped_list_items_are_read_to_the_end(self):
+        files = dict(FORMAT_2)
+        files["CURRENT.md"] = files["CURRENT.md"].replace(
+            "- [decision] Which button text?", "- [decision] Which button text?\n  - Sign in\n  - Log in\n  Answer before Friday.")
+        files["CURRENT.md"] = files["CURRENT.md"].replace("- [ ] validation", "- [ ] 檢查輸入\n  與錯誤訊息")
+        current = self.load(files)["current"]
+        self.assertEqual(current["waiting"][0]["text"], "Which button text? · Sign in · Log in Answer before Friday.")
+        self.assertEqual([w["tag"] for w in current["waiting"]], ["decision", "manual-qa"])
+        self.assertEqual(current["scope"][1]["text"], "檢查輸入與錯誤訊息")
+
+    def test_paragraph_brings_the_list_it_introduces(self):
+        self.assertEqual(beacon_state.first_paragraph("Two goals:\n\n- speed；\n- size\n\nMore."), "Two goals: speed · size")
+        self.assertEqual(beacon_state.first_paragraph("One goal.\n\n- not this"), "One goal.")
+        self.assertEqual(beacon_state.first_paragraph("## Next\ntext"), "")
+
+    def test_code_blocks_are_not_read_as_structure(self):
+        state = self.load({
+            "PLAN.md": "# Plan\n\n## Project Goal\n\n### Round 2\n\nFour steps:\n\n```txt\n1. one\n```\n\nAnother paragraph.\n",
+            "BACKLOG.md": "# Backlog\n\n### backlog-001: Export\n\n```sh\n# a comment\n### not a heading\nStatus: dropped\n```\n\nStatus: triage\n",
+        })
+        self.assertEqual(state["goal"], "Four steps:")
+        self.assertEqual([(i["id"], i["status"]) for i in state["backlog"]], [("backlog-001", "triage")])
+
+    def test_unpaired_mark_is_dropped(self):
+        self.assertEqual(beacon_state.shown("Title**"), "Title")
+        self.assertEqual(beacon_state.shown("`a` and `b"), "`a` and b")
+
+    def test_empty_words(self):
+        for text in ("None", "none.", "無", "無。", "無 active slice", "N/A", "—", "", "None — nothing is blocked", "No blockers.",
+                     "(none active — part-004 complete)"):
+            with self.subTest(text=text):
+                self.assertTrue(beacon_state.is_empty(text))
+        for text in ("無法連線到伺服器", "Nonetheless it fails", "（等使用者決定）", "No disk space left", "沒有權限"):
+            with self.subTest(text=text):
+                self.assertFalse(beacon_state.is_empty(text))
+
+
+class ArchiveTest(BeaconStateTest):
+    """done/ files: what they prove, and which date is the finish date."""
+
+    def events(self, files):
+        state = self.load({**FORMAT_2, **files})
+        return state, {(e["part"], e["slice"] or "PART"): e for e in state["timeline"] if e["kind"] in ("slice-done", "slice-stopped", "part-done")}
+
+    def test_start_date_is_not_the_finish_date(self):
+        _, events = self.events({"done/part-002-login/part-002-slice-001-done-current.md":
+                                 "# CURRENT\n\nStatus: active（2026-01-06 start）\nPromoted: 2026-01-06\n"})
+        self.assertEqual((events["part-002", "slice-001"]["date"], events["part-002", "slice-001"]["source"]), ("2026-01-12", "status"))
+
+    def test_start_dates_are_skipped_when_guessing(self):
+        _, events = self.events({
+            "parts/part-002-login/TODO.md": FORMAT_2["parts/part-002-login/TODO.md"].replace("done — 2026-01-12, def5678", "done"),
+            "done/part-002-login/part-002-slice-001-done-current.md":
+                "# CURRENT\n\nStatus: active（2026-01-06）\nPromoted: 2026-01-07\n\nChecked on 2026-01-13.\n"})
+        self.assertEqual((events["part-002", "slice-001"]["date"], events["part-002", "slice-001"]["source"]), ("2026-01-13", "header"))
+
+    def test_date_in_the_archived_status_counts_as_stated(self):
+        _, events = self.events({"done/part-002-login/part-002-slice-001-done-current.md": "# x\n\nStatus: done(2026-01-11)\n"})
+        self.assertEqual((events["part-002", "slice-001"]["date"], events["part-002", "slice-001"]["source"]), ("2026-01-11", "status"))
+
+    def test_archive_fills_in_a_missing_status(self):
+        todo = FORMAT_2["parts/part-002-login/TODO.md"].replace("Status: done — 2026-01-12, def5678\n", "")
+        state, _ = self.events({"parts/part-002-login/TODO.md": todo})
+        self.assertEqual(state["parts"][1]["slices"][0]["status"], "done")
+
+    def test_shelved_snapshot_is_not_a_finished_slice(self):
+        todo = FORMAT_2["parts/part-002-login/TODO.md"] + "\n### part-002-slice-004: Themes\n\nStatus: deferred — 2026-01-20\n"
+        state, events = self.events({
+            "parts/part-002-login/TODO.md": todo,
+            "done/part-002-login/part-002-slice-004-shelved-current.md": "# Shelved (2026-01-20)\n",
+        })
+        self.assertEqual((events["part-002", "slice-004"]["kind"], events["part-002", "slice-004"]["date"]), ("slice-stopped", "2026-01-20"))
+        self.assertEqual(state["stats"]["slicesDone"], 2)
+
+    def test_part_closing_files(self):
+        for name in ("part-003-done.md", "CURRENT-part-003-final.md", "PART.md"):
+            with self.subTest(name=name):
+                files = {f"done/part-003-later/{name}": "Completed: 2026-02-01\n",
+                         "PLAN.md": FORMAT_2["PLAN.md"].replace("| part-003-later | planned |", "| part-003-later | |")}
+                state, events = self.events(files)
+                self.assertEqual((state["parts"][2]["status"], events["part-003", "PART"]["date"]), ("done", "2026-02-01"))
+                (self.root / ".beacon/done/part-003-later" / name).unlink()
+
+    def test_archived_slice_todo_does_not_close_the_part(self):
+        state, events = self.events({
+            "PLAN.md": FORMAT_2["PLAN.md"].replace("| part-003-later | planned |", "| part-003-later | |"),
+            "done/part-003-later/part-003-slice-001-done-todo.md": "Completed: 2026-02-01\n"})
+        self.assertIsNone(state["parts"][2]["status"])
+        self.assertNotIn(("part-003", "PART"), events)
+
+    def test_sub_slice_and_other_finished_work_get_their_own_event(self):
+        _, events = self.events({
+            "done/part-002-login/part-002-slice-001-recovery-done-current.md": "Completed: 2026-01-13\n\n# CURRENT\n\n## Goal\n\nRepair the store.\n",
+            "done/part-002-login/part-002-fb1-done.md": "Completed: 2026-01-14\n\n# Feedback round\n",
+            "done/part-002-login/slice-001-verification-report.md": "# Report 2026-01-12\n",
+        })
+        self.assertEqual(events["part-002", "slice-001"]["title"], "Session storage")
+        self.assertEqual(events["part-002", "slice-001-recovery"]["title"], "Repair the store.")
+        self.assertEqual(events["part-002", "fb1"]["title"], "Feedback round")
+        self.assertEqual(len(events), 5)  # two slices, two extras, one PART
+
+    def test_contradicting_statuses_are_reported(self):
+        todo = FORMAT_2["parts/part-002-login/TODO.md"].replace("Status: done — 2026-01-12, def5678", "Status: active")
+        files = {"parts/part-002-login/TODO.md": todo}
+        self.assertEqual(self.codes(self.events(files)[0]), ["archived-not-done"])
+        files["PLAN.md"] = FORMAT_2["PLAN.md"].replace("| part-002-login | active |", "| part-002-login | done — 2026-01-30 |")
+        self.assertEqual(self.codes(self.events(files)[0]), ["archived-not-done", "open-slice-in-done-part", "open-slice-in-done-part"])
+
+
 class DriftTest(BeaconStateTest):
+    def test_current_without_a_slice_id(self):
+        state = self.load({"CURRENT.md": "# CURRENT\n\nPart: part-002\nSlice: 重畫登入流程 `abc1234`\nStatus: in progress\n"})
+        current = state["current"]
+        self.assertEqual((current["part"], current["slice"], current["sliceText"]), ("part-002", None, "重畫登入流程 `abc1234`"))
+        idle = self.load({"CURRENT.md": "# CURRENT\n\nPart: (none active — part-004 complete, next one open)\n"})["current"]
+        self.assertIsNone(idle["part"])
+        closed = self.load({"CURRENT.md": "# CURRENT\n\nStatus: planning-only — part-012 is closed\n"})["current"]
+        self.assertEqual((closed["part"], closed["status"]), (None, "planning-only"))
+
+    def test_backlog_without_ids(self):
+        items = self.load({"BACKLOG.md": "# Backlog\n\n## Items\n\n### `--quiet` still prints\n\nSeen twice.\n\n### ✅ Crash on start\n\nFixed.\n\n"
+                                         "### Old table\n\n> ✅ **已處理 2026-02-02。** gone\n\n## Deferred by the owner, 2026-02-01\n\n### `BUG-12`'s cause\n\nText.\n"})["backlog"]
+        self.assertEqual([(i["id"], i["title"], i["status"]) for i in items],
+                         [("", "`--quiet` still prints", None), ("", "Crash on start", "done"), ("", "Old table", "done"),
+                          ("", "`BUG-12`'s cause", "deferred")])
+
+    def test_backlog_ids_decide_the_item_level(self):
+        items = self.load({"BACKLOG.md": "# Backlog\n\n## backlog-001: Export\n\nStatus: triage\n\n### Background\n\nText.\n\n"
+                                         "## backlog-002: Import\n\nStatus: done\n"})["backlog"]
+        self.assertEqual([(i["id"], i["status"]) for i in items], [("backlog-001", "triage"), ("backlog-002", "done")])
+
     def test_format_1_spellings(self):
         state = self.load({
             "PLAN.md": "# Plan\n\n| PART | 狀態 | Goal |\n|---|---|---|\n| part-012.5 | **done**（2026-07-02） | Half step |\n"

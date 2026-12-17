@@ -8,13 +8,15 @@ codes, so other tools (such as a future state checker) can reuse them.
 
 The Markdown is the authority. Real projects drift from the templates, so parsing is
 lenient: an unknown status keeps its original text and adds a warning instead of failing.
+Titles, goals and summaries keep their Markdown marks; names and status texts are plain.
 """
 from __future__ import annotations
 
 import json
 import re
 import subprocess
-from itertools import islice
+from collections import Counter
+from itertools import islice, takewhile
 from pathlib import Path
 
 KEYWORDS = {
@@ -27,49 +29,76 @@ KEYWORDS = {
 ALL_KEYWORDS = {word for words in KEYWORDS.values() for word in words}
 SYNONYMS = {
     "complete": "done", "completed": "done", "closed": "done", "finished": "done", "archived": "done",
-    "in-progress": "active", "ongoing": "active", "doing": "active", "started": "active",
-    "paused": "deferred", "postponed": "deferred", "on-hold": "deferred", "parked": "deferred",
+    "in-progress": "active", "ongoing": "active", "doing": "active", "started": "active", "design": "designing",
+    "paused": "deferred", "postponed": "deferred", "on-hold": "deferred", "parked": "deferred", "shelved": "deferred",
     "idle": "planning-only", "inactive": "planning-only",
     "todo": "planned", "queued": "planned", "pending": "planned", "proposed": "planned", "placeholder": "planned",
     "fixed": "resolved", "solved": "resolved", "recorded": "open",
+    "watch": "observing", "watching": "observing", "monitoring": "observing", "in-discussion": "triage",
     "promoted-to-plan": "promoted", "cancelled": "dropped", "canceled": "dropped", "wontfix": "dropped",
+    "superseded": "abandoned",
 }
 CHINESE = (
     ("擱置", "deferred"), ("暫停", "deferred"), ("延後", "deferred"), ("暫緩", "deferred"),
     ("觀察", "observing"), ("進行中", "active"), ("已完成", "done"), ("完成", "done"), ("結案", "done"),
-    ("卡住", "blocked"), ("待分類", "triage"), ("待提案", "triage"), ("登記", "triage"), ("排入", "promoted"),
+    ("已處理", "done"), ("已解決", "done"),
+    ("卡住", "blocked"), ("待分類", "triage"), ("待提案", "triage"), ("候選", "triage"), ("登記", "triage"), ("排入", "promoted"),
     ("規劃", "planned"), ("計畫", "planned"), ("放棄", "abandoned"),
 )
 NEGATIONS = ("未", "不", "沒", "沒有", "尚未")
 # A keyword that is valid for one artifact, read in the place of another.
 ADAPT = {
     ("incident", "done"): "resolved", ("incident", "active"): "open", ("incident", "triage"): "open",
+    ("incident", "observing"): "open",
     ("current", "done"): "planning-only", ("current", "planned"): "planning-only", ("current", "designing"): "planning-only",
+    ("part", "triage"): "planned", ("slice", "triage"): "planned",
     ("part", "planning-only"): "designing", ("part", "ready"): "planned", ("part", "recovering"): "active",
-    ("slice", "planning-only"): "planned", ("slice", "designing"): "planned",
+    ("slice", "planning-only"): "planned", ("slice", "designing"): "planned", ("slice", "dropped"): "abandoned",
     ("backlog", "open"): "triage", ("backlog", "planned"): "promoted", ("backlog", "active"): "promoted",
     ("backlog", "abandoned"): "dropped", ("backlog", "resolved"): "done",
 }
+STOPPED = ("deferred", "abandoned", "blocked")  # archived without being finished
+OPEN = ("planned", "ready", "active", "recovering")
+
+PART = r"part-\d+(?:\.\d+)?[A-Za-z]?"
+SLICE = r"slice-[A-Za-z0-9]+(?:-[A-Za-z0-9]+|\.\d+)*"  # slice-001, slice-B, slice-007-recovery, slice-005-alt.1
+STATUS_WORDS = "|".join(sorted(map(re.escape, ALL_KEYWORDS | set(SYNONYMS) | {"in progress"}), key=len, reverse=True))
 
 DATE = re.compile(r"(?<!\d)(20\d\d-\d\d-\d\d)(?!\d)")
-PART_KEY = re.compile(r"part-\d+(?:\.\d+)?[A-Za-z]?(?![A-Za-z0-9])", re.I)
-SLICE_ID = re.compile(r"slice-[A-Za-z0-9]+(?:\.\d+)?", re.I)
-SLICE_HEADING = re.compile(
-    r"^(#{2,5})\s+(?:\*\*)?(?:(part-\d+(?:\.\d+)?[A-Za-z]?)-)?(slice-[A-Za-z0-9]+(?:\.\d+)?)\b(?:\*\*)?\s*[:：—–-]*\s*(.*)$",
-    re.I,
+PART_KEY = re.compile(PART + r"(?![A-Za-z0-9])", re.I)
+SLICE_ID = re.compile(SLICE, re.I)
+SLICE_START = re.compile(rf"^[*`~\s]*(?:({PART})-)?({SLICE})[*`~]*(.*)$", re.I)
+STATUS_FIELD = re.compile(  # Status: x, **Status**: x, > **狀態：x**, 狀態（2026-07-10）：x
+    r"^\s*(?:>\s*)*(?:[-*]\s+)?(?:\*\*)?(?:status|state|狀態)(?:\s*[（(][^）)\n]{0,30}[）)])?(?:\*\*)?\s*[:：]\s*(.*?)\s*$", re.I
 )
-STATUS_FIELD = re.compile(
-    r"^\s*(?:[-*]\s+)?(?:\*\*)?(?:(?:status|state)(?:\*\*)?\s*|狀態[^:：\n]{0,40})[:：]\s*(.*?)\s*$", re.I
+# "Title — DONE" and "Title — [x] done 2026-01-05 (commit)"; "Title — done right" is only a title.
+TITLE_STATUS = re.compile(
+    rf"^(.*)(?:\s*[—–]+\s*|\s+-+\s+)"
+    rf"(?:\[([ xX])\]\s*(.*)|((?:\*\*)?(?:{STATUS_WORDS})(?:\*\*)?(?:\s*$|\s*[（(，,;；:：—–].*|\s+20\d\d-.*)))$", re.I,
 )
-LABELED_DATE = re.compile(
-    r"^\s*(?:[-*]\s+)?(?:\*\*)?(?:completed|closed|finished|archived|done|date|完成|結案|封存|歸檔|日期)"
-    r"[^:：\n]{0,20}[:：][^\n]*?(20\d\d-\d\d-\d\d)", re.I | re.M,
+CHECKED_LINE = re.compile(r"^\s*(?:>\s*)*✅\s*(.*)$")
+LABELED_DATE = re.compile(  # Completed: 2026-01-05, 歸檔日：2026-01-05, Archived on 2026-01-05
+    r"^\s*(?:>\s*)*(?:[-*]\s+)?(?:\*\*)?(?:completed|closed|finished|archived|done|date|完成|結案|封存|歸檔|日期)"
+    r"(?:[^:：\n]{0,20}[:：][^\n]*?|\s+(?:on\s+)?)(20\d\d-\d\d-\d\d)", re.I | re.M,
 )
+NOT_FINISH_DATE = re.compile(r"promot|open|start|creat|begin|raised|designed|ruled|升格|開工|開始|認領|提出|建立|裁定", re.I)
 HEADING = re.compile(r"^(#{1,6})\s+(.*?)\s*#*\s*$")
 CHECKBOX = re.compile(r"^\s*[-*]\s+\[([ xX])\]\s*(.*)$")
-BACKLOG_ID = re.compile(r"^(?:\*\*)?([A-Za-z]{1,12}-?\d+[A-Za-z]?)(?:\*\*)?\s*[:：.)、—–-]*\s*(.*)$")
-NOT_SLICE_SNAPSHOT = ("verification", "evidence", "report", "todo", "design", "record", "incident")
-EMPTY_WORDS = {"none", "none.", "n/a", "-", "無", "沒有", "no", "nothing"}
+TOP_BULLET = re.compile(r"^[-*]\s+")
+LIST_MARK = re.compile(r"^(?:[-*]|\d+[.)])\s+(?:\[[ xX]\]\s+)?")
+NEXT_FIELD = re.compile(r"^\s*(?:(?:[-*]|\d+[.)])\s|#|\||```|[A-Za-z][\w /]{0,24}[:：]|[一-鿿]{1,8}[:：])")
+BACKLOG_ID = re.compile(r"^[*`~\s]*([A-Za-z]{1,12}-?\d+[A-Za-z]?)[*`~]*(?:\s*[:：.)、—–-]+\s*|\s+|$)(.*)$")
+BACKLOG_FIELD = re.compile(
+    r"^\s*(?:>\s*)*(?:[-*]\s+)?(?:\*\*)?(?:type|status|state|raised|seen|source|related|priority|escalate when|"
+    r"類型|狀態|來源|提出|升級條件)[^:：\n]{0,30}[:：]", re.I
+)
+EMPTY = re.compile(
+    r"^(?:$|無\s|[（(]?(?:none(?: active)?|n/a|nothing|no (?:known |active |current )?blockers?|目前沒有|沒有|無|-|—)"
+    r"\s*(?:$|[.。,，;；(（）)—–-]))", re.I
+)
+ATTACHMENT = ("verification", "evidence", "report", "design", "record", "incident")  # done/ files that are not snapshots
+SNAPSHOT_TAIL = re.compile(r"(?:-(?:done|current|snapshot|final|full|closed|closeout|archived|shelved|todo))+$", re.I)
+CJK = "　-〿一-鿿＀-￯"
 CURRENT_MAX_LINES = 250
 BACKLOG_MAX_LINES = 500
 
@@ -90,31 +119,43 @@ def read_head(path: Path, lines: int = 40) -> str:
 
 
 def clean(text: str) -> str:
-    """Drop Markdown emphasis and code marks, keep the words."""
-    return re.sub(r"\*\*|__|`", "", text or "").strip()
+    """Plain words without Markdown marks: for comparing, names and status texts."""
+    return re.sub(r"\*\*|~~|`", "", text or "").strip()
+
+
+def shown(text: str) -> str:
+    """Text for display: keeps Markdown marks, except one that lost its partner."""
+    text = (text or "").strip()
+    for mark in ("**", "~~", "`"):
+        if text.count(mark) % 2:
+            at = text.rfind(mark)
+            text = text[:at] + text[at + len(mark):]
+    return text.strip()
 
 
 def is_empty(text: str) -> bool:
-    return clean(text).strip("。.").lower() in EMPTY_WORDS or not clean(text)
+    return bool(EMPTY.match(clean(text)))
+
+
+def marked_lines(text: str):
+    """(line, inside a ``` block) pairs, so headings and fields inside code samples can be ignored."""
+    fenced = False
+    for line in text.split("\n"):
+        fence = line.lstrip().startswith("```") and "```" not in line.lstrip()[3:]
+        yield line, fenced or fence
+        fenced ^= fence
 
 
 def unfenced_lines(text: str):
-    """Lines outside ``` fences, so headings inside code samples are ignored."""
-    fenced = False
-    for line in text.split("\n"):
-        if line.lstrip().startswith("```"):
-            fenced = not fenced
-            continue
-        if not fenced:
-            yield line
+    return (line for line, fenced in marked_lines(text) if not fenced)
 
 
 def sections(text: str) -> dict:
     """{lowercase level-2 heading: body} for a Markdown file."""
     result: dict = {}
     title = ""
-    for line in unfenced_lines(text):
-        match = HEADING.match(line)
+    for line, fenced in marked_lines(text):
+        match = None if fenced else HEADING.match(line)
         if match and len(match.group(1)) == 2:
             title = clean(match.group(2)).lower()
             result.setdefault(title, [])
@@ -124,27 +165,55 @@ def sections(text: str) -> dict:
 
 
 def find_section(parts: dict, *starts: str) -> str:
-    for key, body in parts.items():
-        if any(key.startswith(start) for start in starts):
-            return body
-    return ""
+    return next((body for key, body in parts.items() if key.startswith(starts)), "")
+
+
+def join_lines(lines) -> str:
+    """One line of text: list items are separated, and wrapped Chinese gets no extra space."""
+    text = ""
+    for line in lines:
+        line = re.sub(r"^(?:>\s*)+", "", line.strip())
+        piece = LIST_MARK.sub("", line)
+        if not text:
+            text = piece
+        elif piece != line and not text.endswith((":", "：")):
+            text = text.rstrip("；;、,， ") + " · " + piece
+        elif re.search(f"[{CJK}]$", text) and re.match(f"[{CJK}]", piece):
+            text += piece
+        else:
+            text += " " + piece
+    return text
 
 
 def first_paragraph(text: str) -> str:
-    lines = []
+    """The first paragraph, with the list it introduces; "" when a heading, a table or code comes first."""
+    lines: list = []
     for line in text.split("\n"):
-        if line.strip():
-            lines.append(line.strip())
-        elif lines:
+        introduces = not lines or lines[-1].rstrip(" *").endswith((":", "："))
+        if HEADING.match(line) or line.lstrip().startswith(("|", "```")) or not (line.strip() or introduces):
             break
-    return " ".join(lines)
+        if line.strip():
+            lines.append(line)
+    return join_lines(lines)
+
+
+def list_items(text: str, start=TOP_BULLET) -> list:
+    """Lines of each list item with its wrapped lines; a separate paragraph counts as an item."""
+    items: list = []
+    gap = True
+    for line in unfenced_lines(text):
+        if not line.strip():
+            gap = True
+            continue
+        if start.match(line) or TOP_BULLET.match(line) or not items or (gap and not line.startswith((" ", "\t"))):
+            items.append([])
+        items[-1].append(line)
+        gap = False
+    return items
 
 
 def bullets(text: str) -> list:
-    items = [re.sub(r"^\s*[-*]\s+", "", line).strip() for line in text.split("\n") if re.match(r"^\s*[-*]\s+", line)]
-    if not items and text.strip():
-        items = [first_paragraph(text)]
-    return [item for item in items if not is_empty(item)]
+    return [item for item in (shown(join_lines(lines)) for lines in list_items(text)) if not is_empty(item)]
 
 
 def split_row(line: str) -> list:
@@ -185,17 +254,60 @@ def tables(text: str):
             rows = []
 
 
-# --- status -----------------------------------------------------------------
+def column(header: list, names: tuple, default: int) -> int:
+    return next((i for i, cell in enumerate(header) if clean(cell).lower().startswith(names)), default)
+
+
+# --- fields and status ------------------------------------------------------
+
+def simple_field(name: str):
+    return re.compile(rf"^\s*(?:[-*]\s+)?(?:\*\*)?(?:{name})(?:\*\*)?\s*[:：]\s*(.*?)\s*$", re.I)
+
+
+def field(lines, pattern) -> str | None:
+    return next((match.group(1) for match in map(pattern.match, lines) if match), None)
+
+
+def labelled(lines: list, names: str) -> str:
+    """Text of `Name: ...`, on the same line or below it, or under a `### Name` heading."""
+    pattern, heading = simple_field(names), re.compile(rf"^#+\s+(?:{names})\s*$", re.I)
+    for i, line in enumerate(lines):
+        match = pattern.match(line)
+        if match and match.group(1):
+            return join_lines([match.group(1), *takewhile(lambda l: l.strip() and not NEXT_FIELD.match(l), lines[i + 1:])])
+        if match or heading.match(line):
+            return first_paragraph("\n".join(lines[i + 1:]))
+    return ""
+
+
+def status_field(lines) -> str | None:
+    """Text after Status:. A date that sits in the label, as in 狀態（2026-07-10）：, is moved into it."""
+    for match in map(STATUS_FIELD.match, unfenced_lines("\n".join(lines))):
+        if match:
+            raw, label = match.group(1), DATE.search(match.string[:match.start(1)])
+            return f"{raw}（{label.group(1)}）" if label and not DATE.search(raw) else raw
+    return None
+
+
+def title_status(title: str) -> tuple:
+    """(title, status text) for headings that end with their status, else (title, "")."""
+    match = TITLE_STATUS.match(title)
+    if match:
+        box, boxed, plain = match.group(2), match.group(3), match.group(4)
+        return match.group(1), plain or boxed or ("planned" if box == " " else "done")
+    return (title.replace("✅", ""), "done") if "✅" in title else (title, "")
+
 
 def normalize_status(raw: str, kind: str):
     """(canonical keyword or None, date in the text or None) for a raw status text."""
     date = DATE.search(raw or "")
     date = date.group(1) if date else None
-    text = re.sub(r"^[^\w一-鿿]+", "", clean(raw))
+    text = clean(re.sub(r"~~.*?~~", "", raw or ""))
+    text = re.sub(r"^[\W_]+", "", re.sub(r"^\[[ xX]\]", "", text))
     if not text:
         return None, date
     lowered = text.lower()
-    token = re.split(r"[\s,，;；:：。（(—–/|]", text, maxsplit=1)[0].strip("-").lower()
+    token = re.split(r"[\s,，;；:：。（(—–/|]", text, maxsplit=1)[0].strip("-_").lower()
     if re.match(r"in[\s-]progress\b", lowered):
         token = "in-progress"
     elif re.match(r"planning[\s-]only\b", lowered):
@@ -212,124 +324,102 @@ def normalize_status(raw: str, kind: str):
             if index >= 0 and not segment[:index].endswith(NEGATIONS):
                 keyword = mapped
                 break
-    if keyword is None:
-        return None, date
-    if keyword not in KEYWORDS[kind]:
+    if keyword is not None and keyword not in KEYWORDS[kind]:
         keyword = ADAPT.get((kind, keyword))
     return keyword, date
-
-
-def field(lines, pattern) -> str | None:
-    for line in lines:
-        match = pattern.match(line)
-        if match:
-            return match.group(1)
-    return None
-
-
-def simple_field(name: str):
-    return re.compile(rf"^\s*(?:[-*]\s+)?(?:\*\*)?(?:{name})(?:\*\*)?\s*[:：]\s*(.*?)\s*$", re.I)
 
 
 # --- artifacts --------------------------------------------------------------
 
 def parse_plan(text: str) -> dict:
+    goal = find_section(sections(text), "project goal", "goal")
     plan = {"format": 2 if re.search(r"^\s*Beacon format:\s*2\b", text, re.I | re.M) else 1,
-            "goal": first_paragraph(find_section(sections(text), "project goal", "goal")), "parts": []}
-
-    def take(rows, status_column, goal_column):
+            "goal": shown(first_paragraph(re.sub(r"^(?:\s*#+ .*\n)+", "", goal))), "parts": []}
+    seen = set()
+    all_tables = list(tables(text))
+    for rows in [t for t in all_tables if column(t[0], ("status", "狀態"), -1) >= 0] or all_tables:
+        status_at, goal_at = column(rows[0], ("status", "狀態"), 1), column(rows[0], ("goal", "目標"), 2)
         for cells in rows:
             match = PART_KEY.match(clean(cells[0])) if cells else None
-            if not match:
+            if not match or match.group(0).lower() in seen:
                 continue
-            raw = cells[status_column] if len(cells) > status_column else ""
+            seen.add(match.group(0).lower())
+            raw = cells[status_at] if len(cells) > status_at else ""
             keyword, date = normalize_status(raw, "part")
             plan["parts"].append({
                 "key": match.group(0).lower(), "name": clean(cells[0]), "status": keyword, "statusRaw": clean(raw),
-                "date": date, "goal": clean(cells[goal_column]) if len(cells) > goal_column else "",
+                "date": date, "goal": shown(cells[goal_at]) if len(cells) > goal_at else "",
             })
-
-    all_tables = list(tables(text))
-    for rows in all_tables:
-        header = [clean(cell).lower() for cell in rows[0]]
-        if "status" in header:
-            take(rows[1:], header.index("status"), header.index("goal") if "goal" in header else 2)
-    if not plan["parts"]:
-        for rows in all_tables:
-            take(rows, 1, 2)
-    unique, seen = [], set()
-    for part in plan["parts"]:
-        if part["key"] not in seen:
-            seen.add(part["key"])
-            unique.append(part)
-    plan["parts"] = unique
     return plan
 
 
 def parse_slices(text: str, part_key: str) -> list:
     """Slices from TODO headings, or from a closed PART's compact index table."""
-    found, block = [], None
-    goal_field = simple_field("goal")
-    for line in unfenced_lines(text):
-        heading = HEADING.match(line)
-        match = SLICE_HEADING.match(line) if heading else None
-        if match:
-            block = {"level": len(match.group(1)), "part": (match.group(2) or part_key).lower(),
-                     "id": match.group(3).lower(), "title": clean(match.group(4)), "lines": []}
-            found.append(block)
-        elif heading and block and len(heading.group(1)) <= block["level"]:
+    def entry(part, slice_id, title, raw, goal=""):
+        keyword, date = normalize_status(raw, "slice")
+        return {"part": (part or part_key).lower(), "id": slice_id.lower(), "title": shown(re.sub(r"^[\s:：—–-]+", "", title)),
+                "status": keyword, "statusRaw": clean(raw), "date": date, "goal": shown(goal)}
+
+    blocks: list = []
+    block = None
+    for line, fenced in marked_lines(text):
+        heading = None if fenced else HEADING.match(line)
+        level = len(heading.group(1)) if heading else 0
+        match = SLICE_START.match(heading.group(2)) if level > 1 else None
+        if match and not (block and level > block["level"] and match.group(2).lower() == block["id"]):
+            block = {"level": level, "part": match.group(1), "id": match.group(2).lower(), "title": match.group(3), "lines": []}
+            blocks.append(block)
+        elif heading and block and level <= block["level"]:
             block = None
         elif block:
             block["lines"].append(line)
     slices = []
-    for block in found:
-        raw = field(block["lines"], STATUS_FIELD)
-        if raw is None and "✅" in block["title"]:
-            raw = "done"
-        goal = field(block["lines"], goal_field)
-        if goal == "":
-            after = block["lines"][next(i for i, l in enumerate(block["lines"]) if goal_field.match(l)) + 1:]
-            goal = first_paragraph("\n".join(after))
-        keyword, date = normalize_status(raw or "", "slice")
-        slices.append({"part": block["part"], "id": block["id"], "title": block["title"], "status": keyword,
-                       "statusRaw": clean(raw or ""), "date": date, "goal": clean(goal or "")})
+    for block in blocks:
+        title, raw = block["title"], status_field(block["lines"])
+        if raw is None:
+            title, raw = title_status(title)
+        slices.append(entry(block["part"], block["id"], title, raw, labelled(block["lines"], "goal|目標")))
     if slices:
         return slices
     for rows in tables(text):
+        status_at = column(rows[0], ("status", "狀態"), 1)
         for cells in rows:
-            match = re.match(r"^(?:(part-\d+(?:\.\d+)?[A-Za-z]?)-)?(slice-[A-Za-z0-9]+(?:\.\d+)?)\s*(.*)$",
-                             clean(cells[0]) if cells else "", re.I)
-            if match and len(cells) > 1:
-                keyword, date = normalize_status(cells[1], "slice")
-                slices.append({"part": (match.group(1) or part_key).lower(), "id": match.group(2).lower(),
-                               "title": match.group(3), "status": keyword, "statusRaw": clean(cells[1]),
-                               "date": date, "goal": ""})
+            match = SLICE_START.match(cells[0]) if cells else None
+            if match and len(cells) > status_at:
+                slices.append(entry(match.group(1), match.group(2), match.group(3), cells[status_at]))
     return slices
 
 
 def parse_current(text: str) -> dict:
     lines = text.split("\n")
     head = lines[:next((i for i, l in enumerate(lines) if l.startswith("## ")), len(lines))]
-    raw = field(head, STATUS_FIELD) or field(lines, STATUS_FIELD) or ""
+    raw = status_field(head) or status_field(lines) or ""
     keyword, _ = normalize_status(raw, "current")
-    part_text = field(head, simple_field("part")) or raw
-    slice_text = field(head, simple_field("slice")) or raw
-    part, slice_ = PART_KEY.search(part_text or ""), SLICE_ID.search(slice_text or "")
+    # Without Part: and Slice: lines, a live status often names them: "active — part-013 slice-B".
+    fallback = "" if keyword == "planning-only" else raw
+    part_text, slice_text = field(head, simple_field("part")), field(head, simple_field("slice"))
+    part = PART_KEY.search(fallback if part_text is None else "" if is_empty(part_text) else part_text)
+    slice_ = SLICE_ID.search(fallback if slice_text is None else slice_text)
     parts = sections(text)
-    boxes = [CHECKBOX.match(line) for line in find_section(parts, "allowed").split("\n")]
-    scope = [{"done": box.group(1) in "xX", "text": clean(box.group(2))} for box in boxes if box]
+    scope = []
+    for item in list_items(find_section(parts, "allowed"), CHECKBOX):
+        box = CHECKBOX.match(item[0])
+        if box:
+            scope.append({"done": box.group(1) in "xX", "text": shown(join_lines([box.group(2)] + item[1:]))})
     waiting = []
     for item in bullets(find_section(parts, "waiting on user", "等你處理")):
         match = re.match(r"^\[([\w-]+)\]\s*(.*)$", item, re.S)
         waiting.append({"tag": match.group(1).lower() if match else "", "text": match.group(2) if match else item})
-    manual = field(find_section(parts, "verification plan").split("\n"), simple_field("manual qa"))
-    incident = find_section(parts, "recovery incident").strip()
+    manual = labelled(find_section(parts, "verification plan").split("\n"), "manual qa")
+    incident = first_paragraph(find_section(parts, "recovery incident"))
     return {
         "status": keyword, "statusRaw": clean(raw), "part": part.group(0).lower() if part else None,
-        "slice": slice_.group(0).lower() if slice_ else None, "goal": clean(first_paragraph(find_section(parts, "goal"))),
-        "scope": scope, "waiting": waiting, "blockers": bullets(find_section(parts, "current blockers", "blockers")),
-        "manualQa": "" if manual is None or is_empty(manual) else clean(manual),
-        "incident": "" if is_empty(incident) else clean(first_paragraph(incident)), "lines": len(lines),
+        "slice": slice_.group(0).lower() if slice_ else None, "sliceText": shown(slice_text),
+        "goal": shown(first_paragraph(find_section(parts, "goal"))), "scope": scope, "waiting": waiting,
+        "hasWaiting": any(key.startswith(("waiting on user", "等你處理")) for key in parts),
+        "blockers": bullets(find_section(parts, "current blockers", "blockers")),
+        "manualQa": "" if is_empty(manual) else shown(manual), "incident": "" if is_empty(incident) else shown(incident),
+        "lines": len(lines),
     }
 
 
@@ -337,74 +427,70 @@ def parse_incident(path: Path) -> dict:
     text = read_text(path)
     lines = text.split("\n")
     title = next((HEADING.match(l).group(2) for l in lines if HEADING.match(l)), path.stem)
-    raw = field(lines, STATUS_FIELD) or ""
-    keyword, _ = normalize_status(raw, "incident")
+    raw = status_field(lines) or ""
     name_date = DATE.search(path.stem)
-    opened, resolved = field(lines, simple_field("opened")), field(lines, simple_field("resolved"))
-    opened, resolved = DATE.search(opened or ""), DATE.search(resolved or "")
+    opened, resolved = (DATE.search(field(lines, simple_field(name)) or "") for name in ("opened", "resolved"))
     part = PART_KEY.search(field(lines, simple_field("part")) or path.stem)
-    slice_ = SLICE_ID.search(field(lines, simple_field("slice")) or path.stem)
-    approval = find_section(sections(text), "user approval required").strip()
+    slice_ = SLICE_ID.search(field(lines, simple_field("slice")) or "") or re.search(r"slice-[A-Za-z0-9]+", path.stem, re.I)
+    approval = first_paragraph(find_section(sections(text), "user approval required"))
     return {
-        "title": re.sub(r"^incident\s*[:：-]\s*", "", clean(title), flags=re.I), "status": keyword, "statusRaw": clean(raw),
+        "title": shown(re.sub(r"^incident\s*[:：-]\s*", "", title, flags=re.I)),
+        "status": normalize_status(raw, "incident")[0], "statusRaw": clean(raw),
         "opened": opened.group(1) if opened else (name_date.group(1) if name_date else None),
         "resolved": resolved.group(1) if resolved else None, "part": part.group(0).lower() if part else None,
-        "slice": slice_.group(0).lower() if slice_ else None,
-        "approval": "" if is_empty(approval) else clean(first_paragraph(approval)),
+        "slice": slice_.group(0).lower() if slice_ else None, "approval": "" if is_empty(approval) else shown(approval),
     }
 
 
 def parse_backlog(text: str) -> list:
-    headings = [(i, HEADING.match(l)) for i, l in enumerate(text.split("\n"))]
-    headings = [(i, m) for i, m in headings if m]
-    level = 3 if any(len(m.group(1)) == 3 for _, m in headings) else 2
+    """Items are the headings at the level that carries the ids; without ids, level 3, else level 2."""
     lines = text.split("\n")
+    matches = (None if fenced else HEADING.match(line) for line, fenced in marked_lines(text))
+    headings = [(i, len(m.group(1)), m.group(2)) for i, m in enumerate(matches) if m]
+    with_id = Counter(level for _, level, heading in headings if level in (2, 3) and BACKLOG_ID.match(heading))
+    item_level = with_id.most_common(1)[0][0] if with_id else 3 if any(level == 3 for _, level, _ in headings) else 2
     items = []
-    for index, (start, match) in enumerate(headings):
-        if len(match.group(1)) != level:
+    section = ""
+    for index, (start, level, heading) in enumerate(headings):
+        if level < item_level:
+            section = heading
+        if level != item_level:
             continue
-        end = next((i for i, m in headings[index + 1:] if len(m.group(1)) <= level), len(lines))
+        end = next((i for i, l, _ in headings[index + 1:] if l <= level), len(lines))
         block = lines[start + 1:end]
-        heading = clean(match.group(2))
         identity = BACKLOG_ID.match(heading)
-        raw = field(block, STATUS_FIELD) or ""
-        if not identity and not raw and field(block, simple_field("type")) is None:
+        title = identity.group(2) if identity else heading
+        kind, raw = field(block, simple_field("type|類型")), status_field(block)
+        if item_level == 2 and not identity and raw is None and kind is None:
             continue  # a section heading, not an item
-        keyword, _ = normalize_status(raw, "backlog")
-        raised = field(block, simple_field("raised|提出")) or ""
-        seen_start = next((i for i, l in enumerate(block) if simple_field("seen").match(l)), None)
-        seen_lines = []
-        if seen_start is not None:
-            for line in block[seen_start:]:
-                if line.strip() or line.startswith((" ", "-", "*")):
-                    if seen_lines and re.match(r"^[A-Z][\w ]{1,20}:", line):
-                        break
-                    seen_lines.append(line)
-                elif seen_lines:
-                    break
-        seen_dates = DATE.findall("\n".join(seen_lines))
-        summary = ""
-        summary_at = next((i for i, l in enumerate(block) if simple_field("summary|摘要").match(l)), None)
-        if summary_at is not None:
-            inline = simple_field("summary|摘要").match(block[summary_at]).group(1)
-            summary = inline or first_paragraph("\n".join(block[summary_at + 1:]))
-        else:
-            summary = next((l.strip() for l in block if l.strip() and not re.match(r"^\s*(?:[-*]\s+)?(?:\*\*)?[\w ]{1,16}(?:\*\*)?\s*[:：]", l)
-                            and not STATUS_FIELD.match(l)), "")
+        if raw is None:
+            title, raw = title_status(title)
+            checked = next((m for m in map(CHECKED_LINE.match, [l for l in block if l.strip()][:3]) if m), None)
+            if checked and not raw:
+                raw = checked.group(1) if normalize_status(checked.group(1), "backlog")[0] else "done"
+            elif not raw and normalize_status(section, "backlog")[0]:
+                raw = section  # the item sits under a heading such as "## Deferred"
+        raised = labelled(block, "raised|提出")
+        raised_on, raised_part, raised_slice = DATE.search(raised), PART_KEY.search(raised), SLICE_ID.search(raised)
+        seen: list = []
+        seen_at = next((i for i, l in enumerate(block) if simple_field("seen").match(l)), len(block))
+        for number, line in enumerate(block[seen_at:]):
+            if number and not line.startswith((" ", "-", "*")):
+                break
+            seen += DATE.findall(line)
+        summary = labelled(block, "summary|摘要") or first_paragraph("\n".join(l for l in block if not BACKLOG_FIELD.match(l)))
         items.append({
-            "id": identity.group(1) if identity else "", "title": identity.group(2) if identity else heading,
-            "type": clean(field(block, simple_field("type")) or "").lower(), "status": keyword, "statusRaw": clean(raw),
-            "raised": (DATE.search(raised).group(1) if DATE.search(raised) else None),
-            "raisedIn": (SLICE_ID.search(raised) and PART_KEY.search(raised) and
-                         f"{PART_KEY.search(raised).group(0).lower()}-{SLICE_ID.search(raised).group(0).lower()}") or "",
-            "lastSeen": max(seen_dates) if seen_dates else None,
-            "escalate": clean(field(block, simple_field("escalate when|升級條件")) or ""),
-            "summary": clean(summary)[:240],
+            "id": identity.group(1) if identity else "", "title": shown(title), "type": clean(kind).lower(),
+            "status": normalize_status(raw, "backlog")[0], "statusRaw": clean(raw),
+            "raised": raised_on.group(1) if raised_on else None,
+            "raisedIn": f"{raised_part.group(0)}-{raised_slice.group(0)}".lower() if raised_part and raised_slice else "",
+            "lastSeen": max(seen, default=None), "escalate": shown(labelled(block, "escalate when|升級條件")),
+            "summary": shown(summary),
         })
     return items
 
 
-# --- timeline ---------------------------------------------------------------
+# --- done/ archive and dates ------------------------------------------------
 
 def git_added_dates(root: Path) -> dict:
     """{path relative to root: first commit date} for .beacon/done, in one git call."""
@@ -427,41 +513,66 @@ def git_added_dates(root: Path) -> dict:
     return dates
 
 
-def file_date(path: Path, status_date, git_dates: dict, root: Path):
-    head = read_head(path)
-    labeled = LABELED_DATE.search(head)
-    if labeled:
-        return labeled.group(1), "field"
-    anywhere = DATE.search(head)
-    if anywhere:
-        return anywhere.group(1), "header"
-    if status_date:
-        return status_date, "status"
-    committed = git_dates.get(path.relative_to(root).as_posix())
-    return (committed, "git") if committed else (None, "unknown")
-
-
-def done_files(beacon: Path):
-    """Slice snapshots {(part, slice): path} and archived PART TODOs {part: path}."""
+def done_files(beacon: Path) -> tuple:
+    """Snapshots {(part, id in the file name): path}, PART closing files and closed TODOs {part: path}."""
     snapshots: dict = {}
-    closed: dict = {}
+    closings: dict = {}
+    todos: dict = {}
     for path in sorted((beacon / "done").rglob("*.md")):
         name = path.stem.lower()
         folder_part = next((PART_KEY.search(p) for p in reversed(path.parent.parts) if PART_KEY.search(p)), None)
         part = PART_KEY.search(name) or folder_part
-        if not part:
+        if not part or any(word in name for word in ATTACHMENT):
             continue
-        part_key = part.group(0).lower()
-        if "todo" in name:
-            closed.setdefault(part_key, path)
-            continue
-        slice_ = SLICE_ID.search(name)
-        if not slice_ or any(word in name for word in NOT_SLICE_SNAPSHOT):
-            continue
-        key = (part_key, slice_.group(0).lower())
-        if key not in snapshots or ("done" in name and "done" not in snapshots[key].stem.lower()):
-            snapshots[key] = path
-    return snapshots, closed
+        key = part.group(0).lower()
+        stem = SNAPSHOT_TAIL.sub("", name)
+        slice_ = SLICE_ID.search(stem)
+        label = slice_.group(0) if slice_ else stem[len(key) + 1:] if stem.startswith(f"{key}-") and "done" in name else ""
+        if not slice_ and "todo" in name:
+            todos.setdefault(key, path)
+        elif not slice_ and stem in ("part", key, f"current-{key}", path.parent.name.lower()):
+            closings.setdefault(key, path)
+        elif label and ((key, label) not in snapshots or "todo" in snapshots[key, label].stem.lower()):
+            snapshots[key, label] = path
+    return snapshots, closings, todos
+
+
+def archive_date(path: Path, root: Path, recorded, git_dates: dict) -> tuple:
+    """(date, source) of an archived file. `recorded` is the finish date that PLAN or TODO states, if any."""
+    head = read_head(path)
+    labeled = LABELED_DATE.search(head)
+    if labeled:
+        return labeled.group(1), "field"
+    keyword, date = normalize_status(status_field(head.split("\n")), "slice")
+    if date and (keyword == "done" or keyword in STOPPED):
+        return date, "status"
+    if recorded:
+        return recorded, "status"
+    for line in head.split("\n"):
+        date = DATE.search(line)
+        if date and not STATUS_FIELD.match(line) and not NOT_FINISH_DATE.search(line):
+            return date.group(1), "header"
+    committed = git_dates.get(path.relative_to(root).as_posix())
+    return (committed, "git") if committed else (None, "unknown")
+
+
+def archive_title(path: Path) -> str:
+    """A title for a snapshot that no TODO describes: its heading, else its goal, else the file name."""
+    head = read_head(path)
+    heading = next((m.group(2) for m in map(HEADING.match, head.split("\n")) if m), "")
+    words = SLICE_ID.sub("", PART_KEY.sub("", clean(heading)))
+    if re.search(r"\w", re.sub(r"\b(?:current|done|snapshot|final|closed|archive|todo)\b", "", words, flags=re.I)):
+        return shown(heading)
+    return shown(first_paragraph(find_section(sections(head), "goal"))) or path.stem
+
+
+def match_id(wanted, known):
+    """The known slice id that `wanted` names: the same one, the one it extends, or its only extension."""
+    if not wanted or wanted in known:
+        return wanted or None
+    shorter = [k for k in known if wanted.startswith((f"{k}-", f"{k}."))]
+    longer = [k for k in known if k.startswith((f"{wanted}-", f"{wanted}."))]
+    return max(shorter, key=len) if shorter else longer[0] if len(longer) == 1 else None
 
 
 # --- state ------------------------------------------------------------------
@@ -473,74 +584,75 @@ def load_state(root) -> dict:
         raise BeaconNotFound(f"No .beacon/ folder in {root}")
     warnings: list = []
 
+    def relative(path) -> str:
+        return path.relative_to(root).as_posix() if path else ""
+
     def warn(code, path, **detail):
-        warnings.append({"code": code, "file": path.relative_to(root).as_posix() if path else "", **detail})
+        warnings.append({"code": code, "file": relative(path), **detail})
+
+    def check_status(item, path, where):
+        if item["statusRaw"] and not item["status"]:
+            warn("unknown-status", path, where=where, raw=item["statusRaw"])
 
     plan_path, current_path, backlog_path = beacon / "PLAN.md", beacon / "CURRENT.md", beacon / "BACKLOG.md"
     plan = parse_plan(read_text(plan_path)) if plan_path.is_file() else {"format": 1, "goal": "", "parts": []}
-    for part in plan["parts"]:
-        if part["statusRaw"] and not part["status"]:
-            warn("unknown-status", plan_path, where=part["name"], raw=part["statusRaw"])
-
-    snapshots, closed = done_files(beacon)
-    folders = {}
+    snapshots, closings, closed_todos = done_files(beacon)
+    git_dates = git_added_dates(root) if snapshots or closings or closed_todos else {}
+    folders: dict = {}
     for folder in sorted((beacon / "parts").glob("*")) if (beacon / "parts").is_dir() else []:
         match = PART_KEY.search(folder.name)
         if folder.is_dir() and match:
             folders.setdefault(match.group(0).lower(), folder)
 
+    # PARTs and their slices
     parts = []
-    planned_keys = [part["key"] for part in plan["parts"]]
-    for key in planned_keys + [k for k in sorted(folders) if k not in planned_keys]:
-        row = next((p for p in plan["parts"] if p["key"] == key), None)
-        folder = folders.get(key)
-        todo = folder / "TODO.md" if folder else None
-        slices = parse_slices(read_text(todo), key) if todo and todo.is_file() else []
-        if not slices and key in closed:
-            todo = closed[key]
-            slices = parse_slices(read_text(todo), key)
-        for item in slices:
-            if item["statusRaw"] and not item["status"]:
-                warn("unknown-status", todo, where=f"{item['part']}-{item['id']}", raw=item["statusRaw"])
+    rows = {row["key"]: row for row in plan["parts"]}
+    for key in list(rows) + sorted(set(folders) - set(rows)):
+        row, folder = rows.get(key), folders.get(key)
+        part = dict(row or {"key": key, "name": folder.name, "status": None, "statusRaw": "", "date": None, "goal": ""})
+        check_status(part, plan_path, part["name"])
         if row is None:
             warn("part-not-in-plan", folder)
         elif folder is None and row["status"] in ("designing", "active"):
             warn("part-folder-missing", plan_path, where=row["name"])
+        if not part["statusRaw"] and (key in closings or key in closed_todos):
+            part["status"] = "done"  # nothing says so, but the whole PART is archived
+        todo = folder / "TODO.md" if folder and (folder / "TODO.md").is_file() else None
+        slices = parse_slices(read_text(todo), key) if todo else []
+        if not slices and key in closed_todos:
+            todo = closed_todos[key]
+            slices = parse_slices(read_text(todo), key)
+        for item in slices:
+            check_status(item, todo, f"{item['part']}-{item['id']}")
         design = folder / "DESIGN.md" if folder else None
-        parts.append({
-            "key": key, "name": (row["name"] if row else None) or (folder.name if folder else key),
-            "status": row["status"] if row else None, "statusRaw": row["statusRaw"] if row else "",
-            "date": row["date"] if row else None, "goal": row["goal"] if row else "", "slices": slices,
-            "design": design.relative_to(root).as_posix() if design and design.is_file() else "",
-            "todo": todo.relative_to(root).as_posix() if todo and todo.is_file() else "",
-        })
+        part.update(slices=slices, design=relative(design) if design and design.is_file() else "", todo=relative(todo))
+        parts.append(part)
 
+    # CURRENT and the last verification result of its slice
     current = parse_current(read_text(current_path)) if current_path.is_file() else None
+    result = None
     if current:
-        if current["statusRaw"] and not current["status"]:
-            warn("unknown-status", current_path, where="CURRENT", raw=current["statusRaw"])
+        check_status(current, current_path, "CURRENT")
         if current["lines"] > CURRENT_MAX_LINES:
             warn("current-long", current_path, lines=current["lines"], limit=CURRENT_MAX_LINES)
-
-    result = None
-    results_path = beacon / "verification" / "results.json"
-    if current and current["part"] and current["slice"] and results_path.is_file():
+        known = [s["id"] for p in parts if p["key"] == current["part"] for s in p["slices"]]
+        current["slice"] = match_id(current["slice"], known) or current["slice"]
+        results_path = beacon / "verification" / "results.json"
         try:
-            recorded = json.loads(read_text(results_path)).get("parts", {})
+            recorded = json.loads(read_text(results_path)).get("parts", {}) if results_path.is_file() else {}
         except (ValueError, AttributeError):
             recorded = {}
-        for part_name, items in recorded.items():
-            match = PART_KEY.search(part_name)
+        for name, items in recorded.items() if isinstance(recorded, dict) else []:
+            match = PART_KEY.search(name)
             if match and match.group(0).lower() == current["part"] and isinstance(items, dict):
-                result = next((r for s, r in items.items() if SLICE_ID.search(s) and
-                               SLICE_ID.search(s).group(0).lower() == current["slice"]), None)
+                found = match_id(current["slice"], [key.lower() for key in items])
+                result = next((v for key, v in items.items() if key.lower() == found and isinstance(v, dict)), None)
 
     incidents = []
     for path in sorted((beacon / "incidents").glob("*.md")) if (beacon / "incidents").is_dir() else []:
         incident = parse_incident(path)
-        incident["path"] = path.relative_to(root).as_posix()
-        if incident["statusRaw"] and not incident["status"]:
-            warn("unknown-status", path, where=incident["title"], raw=incident["statusRaw"])
+        incident["path"] = relative(path)
+        check_status(incident, path, clean(incident["title"]))
         incidents.append(incident)
 
     backlog = []
@@ -548,58 +660,67 @@ def load_state(root) -> dict:
         text = read_text(backlog_path)
         backlog = parse_backlog(text)
         for item in backlog:
-            if item["statusRaw"] and not item["status"]:
-                warn("unknown-status", backlog_path, where=item["id"] or item["title"], raw=item["statusRaw"])
-        lines = text.count("\n") + 1
-        if lines > BACKLOG_MAX_LINES:
-            warn("backlog-long", backlog_path, lines=lines, limit=BACKLOG_MAX_LINES)
+            check_status(item, backlog_path, item["id"] or clean(item["title"]))
+        length = text.count("\n") + 1
+        if length > BACKLOG_MAX_LINES:
+            warn("backlog-long", backlog_path, lines=length, limit=BACKLOG_MAX_LINES)
 
-    git_dates = git_added_dates(root) if snapshots or closed else {}
-    titles = {(s["part"], s["id"]): s for part in parts for s in part["slices"]}
-    timeline = []
-    missing = []
-    for (part_key, slice_id), path in snapshots.items():
-        known = titles.get((part_key, slice_id))
-        date, source = file_date(path, known["date"] if known else None, git_dates, root)
+    # Timeline: archived slices, closed PARTs, incidents and backlog items
+    timeline: list = []
+    undated: list = []
+    slices_of = {part["key"]: {s["id"]: s for s in part["slices"]} for part in parts}
+    claimed = set()
+    for (part_key, label), path in sorted(snapshots.items(), key=lambda entry: entry[0][1] not in slices_of.get(entry[0][0], {})):
+        known = slices_of.get(part_key, {})
+        slice_id = match_id(label, known)  # exact names come first, so slice-007 is not taken by slice-007-recovery
+        item = known[slice_id] if slice_id and (part_key, slice_id) not in claimed else None
+        claimed.add((part_key, slice_id))
+        shelved = "shelved" in path.stem.lower()
+        if item and not item["statusRaw"]:
+            item["status"] = "deferred" if shelved else "done"  # nothing says so, but it is archived
+        status = item["status"] if item else "deferred" if shelved else None
+        finished = status == "done" or status in STOPPED
+        date, source = archive_date(path, root, item["date"] if item and finished else None, git_dates)
         if source != "field":
-            missing.append(path)
-        title = known["title"] if known and known["title"] else ""
-        if not title:
-            heading = next((HEADING.match(l) for l in read_head(path).split("\n") if HEADING.match(l)), None)
-            title = clean(heading.group(2)) if heading else path.stem
-        timeline.append({"date": date, "source": source, "kind": "slice-done", "part": part_key, "slice": slice_id,
-                         "title": title, "path": path.relative_to(root).as_posix()})
+            undated.append(path)
+        timeline.append({
+            "date": date, "source": source, "kind": "slice-stopped" if status in STOPPED else "slice-done", "part": part_key,
+            "slice": slice_id if item else label, "title": (item or {}).get("title") or archive_title(path), "path": relative(path),
+        })
     for part in parts:
-        path = closed.get(part["key"])
-        if part["status"] != "done" and path is None:
+        path = closed_todos.get(part["key"]) or closings.get(part["key"])
+        if part["status"] != "done" and not (path and part["status"] is None):
             continue
-        date, source = file_date(path, part["date"], git_dates, root) if path else (part["date"], "plan" if part["date"] else "unknown")
-        if date is None:
-            slice_dates = [e["date"] for e in timeline if e["part"] == part["key"] and e["kind"] == "slice-done" and e["date"]]
-            if slice_dates:
-                date, source = max(slice_dates), "slices"
+        stated = part["date"] if part["status"] == "done" else None
+        date, source = archive_date(path, root, stated, git_dates) if path else (stated, "status" if stated else "unknown")
         if path and source != "field":
-            missing.append(path)
+            undated.append(path)
+        slice_dates = [e["date"] for e in timeline if e["part"] == part["key"] and e["kind"] == "slice-done" and e["date"]]
+        if slice_dates and source not in ("field", "status"):
+            date, source = max(slice_dates), "slices"
         timeline.append({"date": date, "source": source, "kind": "part-done", "part": part["key"], "slice": None,
-                         "title": part["name"], "path": path.relative_to(root).as_posix() if path else ""})
-    if missing:
-        if plan["format"] >= 2:
-            for path in sorted(set(missing)):
-                warn("done-missing-completed", path)
-        else:
-            warn("done-missing-completed-many", None, count=len(set(missing)))
+                         "title": part["name"], "path": relative(path)})
+    for part in parts:  # statuses that contradict each other
+        for item in part["slices"]:
+            if item["status"] in OPEN and ((part["key"], item["id"]) in claimed or part["status"] == "done"):
+                code = "archived-not-done" if (part["key"], item["id"]) in claimed else "open-slice-in-done-part"
+                warn(code, root / part["todo"], where=f"{part['key']}-{item['id']}", raw=item["statusRaw"])
+    if undated and plan["format"] >= 2:
+        for path in sorted(set(undated)):
+            warn("done-missing-completed", path)
+    elif undated:
+        warn("done-missing-completed-many", None, count=len(set(undated)))
     for incident in incidents:
-        where = {"part": incident["part"], "slice": incident["slice"], "title": incident["title"], "path": incident["path"]}
-        if incident["opened"]:
-            timeline.append({"date": incident["opened"], "source": "field", "kind": "incident-open", **where})
-        if incident["resolved"]:
-            timeline.append({"date": incident["resolved"], "source": "field", "kind": "incident-resolved", **where})
+        for kind, day in (("incident-open", incident["opened"]), ("incident-resolved", incident["resolved"])):
+            if day:
+                timeline.append({"date": day, "source": "field", "kind": kind,
+                                 **{key: incident[key] for key in ("part", "slice", "title", "path")}})
     for item in backlog:
         if item["raised"]:
             timeline.append({"date": item["raised"], "source": "field", "kind": "backlog-raised", "part": None, "slice": None,
-                             "title": f"{item['id']} {item['title']}".strip(), "path": backlog_path.relative_to(root).as_posix()})
-    order = {"part-done": 0, "slice-done": 1, "incident-resolved": 2, "incident-open": 3, "backlog-raised": 4}
-    timeline.sort(key=lambda e: (e["date"] or "", -order[e["kind"]], e["part"] or "", e["slice"] or ""), reverse=True)
+                             "title": f"{item['id']} {item['title']}".strip(), "path": relative(backlog_path)})
+    order = ("part-done", "slice-done", "slice-stopped", "incident-resolved", "incident-open", "backlog-raised")
+    timeline.sort(key=lambda e: (e["date"] or "", -order.index(e["kind"]), e["part"] or "", e["slice"] or ""), reverse=True)
 
     if plan["format"] < 2:
         warn("format-1", plan_path if plan_path.is_file() else None)
