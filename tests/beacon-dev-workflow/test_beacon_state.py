@@ -422,6 +422,19 @@ class ArchiveTest(BeaconStateTest):
         undated = {"parts/part-002-login/TODO.md": todo.replace("done — 2026-01-19", "done")}
         self.assertNotIn(("part-002", "slice-003"), self.events(undated)[1])
 
+    def test_items_know_where_they_are_written(self):
+        state, _ = self.events({})
+        todo = FORMAT_2["parts/part-002-login/TODO.md"].split("\n")
+        first = state["parts"][1]["slices"][0]["lines"]
+        self.assertEqual(todo[first[0]], "### part-002-slice-001: Session storage")
+        self.assertEqual(todo[first[1]], "### part-002-slice-002: Login form")
+        table = FORMAT_2["parts/part-001-setup/TODO.md"].split("\n")
+        row = state["parts"][0]["slices"][0]["lines"]
+        self.assertTrue(table[row[0]].startswith("| part-001-slice-001"))
+        backlog = FORMAT_2["BACKLOG.md"].split("\n")
+        span = state["backlog"][0]["lines"]
+        self.assertEqual((backlog[span[0]], backlog[span[1]]), ("### backlog-001: Flaky logout", "### backlog-002: Dark mode"))
+
     def test_open_questions_of_unfinished_parts(self):
         design = "# DESIGN\n\n## Open Questions\n\n- Which size?\n- None\n"
         state, _ = self.events({"parts/part-001-setup/DESIGN.md": design, "parts/part-002-login/DESIGN.md": design})

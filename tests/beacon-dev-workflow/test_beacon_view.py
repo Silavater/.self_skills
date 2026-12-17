@@ -39,6 +39,29 @@ class TextTest(unittest.TestCase):
         self.assertEqual(beacon_view.shorten("short", 8), "short")
 
 
+class MarkdownTest(unittest.TestCase):
+    def test_structure_is_kept_and_text_is_escaped(self):
+        html = beacon_view.markdown(
+            "# Title\n\nSome **bold** and <b>raw</b>\nwrapped line.\n\n- [x] done\n  more of it\n  - [ ] nested\n1. first\n\n"
+            "> quoted <i>\n\n| A | B |\n| --- | --- |\n| `a|b` | <x> |\n\n```sh\n<script>alert(1)</script>\n```\n\n---\n")
+        for part in ("<h3>Title</h3>", "<p>Some <strong>bold</strong> and &lt;b&gt;raw&lt;/b&gt; wrapped line.</p>",
+                     '<div class="li" style="--d:0"><span aria-hidden="true">☑</span><span>done more of it</span></div>',
+                     '<div class="li" style="--d:1"><span aria-hidden="true">☐</span><span>nested</span></div>',
+                     '<span aria-hidden="true">•</span><span>first</span>', "<blockquote>quoted &lt;i&gt;</blockquote>",
+                     "<tr><th>A</th><th>B</th></tr><tr><td><code>a|b</code></td><td>&lt;x&gt;</td></tr>",
+                     "<pre><code>&lt;script&gt;alert(1)&lt;/script&gt;</code></pre>", "<hr>"):
+            with self.subTest(part=part):
+                self.assertIn(part, html)
+        self.assertNotIn("<script", html)
+
+    def test_field_lines_stay_apart(self):
+        self.assertEqual(beacon_view.markdown("Part: part-001\nStatus: done —\n2026-01-05\n狀態：完成"),
+                         "<p>Part: part-001<br>Status: done — 2026-01-05<br>狀態：完成</p>")
+
+    def test_unclosed_code_block_still_ends(self):
+        self.assertEqual(beacon_view.markdown("```\ncode"), "<pre><code>code</code></pre>")
+
+
 class TimelineTest(unittest.TestCase):
     """The steps of the timeline, rendered on a fixed day."""
 
@@ -124,6 +147,10 @@ class BeaconViewTest(unittest.TestCase):
     def page(self, name="index.html"):
         return (self.view / name).read_text(encoding="utf-8")
 
+    def body(self, name="index.html"):
+        """The page without its side panels."""
+        return self.page(name).split("<aside")[0]
+
     def test_every_tab_is_written_and_linked(self):
         proc = self.render(FORMAT_2)
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
@@ -146,7 +173,7 @@ class BeaconViewTest(unittest.TestCase):
 
     def test_history_lists_every_event_by_month(self):
         self.render(FORMAT_2)
-        html = self.page("history.html")
+        html = self.body("history.html")
         self.assertIn("2026 年 1 月", html)
         self.assertEqual(html.count('class="event"'), 6)
 
@@ -203,14 +230,14 @@ class BeaconViewTest(unittest.TestCase):
         self.assertNotIn("日期推定", self.page("history.html"))
         files["parts/part-002-login/TODO.md"] = files["parts/part-002-login/TODO.md"].replace("done — 2026-01-12, def5678", "done")
         self.render(files)
-        self.assertEqual(self.page("history.html").count("日期推定"), 2)  # on the timeline and in the list
+        self.assertEqual(self.body("history.html").count("日期推定"), 2)  # on the timeline and in the list
 
     def test_current_without_a_slice_id_is_still_shown(self):
         files = dict(FORMAT_2)
         files["CURRENT.md"] = "# CURRENT\n\nPart: part-002\nSlice: 重畫登入流程\nStatus: active\n"
         self.render(files)
-        self.assertIn("重畫登入流程", self.page())
-        self.assertNotIn("目前沒有進行中的 SLICE", self.page())
+        self.assertIn("重畫登入流程", self.body())  # not only in the CURRENT panel
+        self.assertNotIn("目前沒有進行中的 SLICE", self.body())
 
     def test_top_card_does_not_claim_more_than_it_knows(self):
         files = {k: v for k, v in FORMAT_2.items() if not k.startswith("incidents")}
@@ -250,6 +277,39 @@ class BeaconViewTest(unittest.TestCase):
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         self.assertIn("SLICE 停下", self.page())
         self.assertIn("已經封存到 done/", self.page())
+
+    def test_every_link_opens_a_panel_on_the_same_page(self):
+        self.render(FORMAT_2)
+        for file, _, _ in beacon_view.TABS:
+            with self.subTest(file=file):
+                html = self.page(file)
+                links, panels = set(re.findall(r'href="#(d-[0-9a-f]+)"', html)), re.findall(r'<section id="(d-[0-9a-f]+)" class="detail"', html)
+                self.assertEqual(len(panels), len(set(panels)))
+                self.assertEqual(links, set(panels))
+                self.assertEqual(html.count('href="#close"'), len(panels))
+
+    def test_panels_show_the_markdown_they_come_from(self):
+        files = dict(FORMAT_2)
+        files["done/part-002-login/part-002-slice-001-done-current.md"] = (
+            "Completed: 2026-01-12\n\n# part-002-slice-001\n\n## Delivered\n- [x] store the session <safely>\n" + "filler\n" * 200)
+        files["BACKLOG.md"] = files["BACKLOG.md"].replace("Logout sometimes keeps the session.", "Logout sometimes keeps the session. " + "Long words. " * 40 + "THE END")
+        self.render(files)
+        overview = self.page()
+        at = overview.index("<h2>Session storage</h2>")
+        panel = overview[overview.rindex("<section", 0, at):overview.index("</section>", at)]
+        for text in ("SLICE 完成 · part-002-slice-001", "<h4>Delivered</h4>", "store the session &lt;safely&gt;", "開啟原檔", "後面還有 47 行"):
+            self.assertIn(text, panel)
+        self.assertEqual(panel.count("filler"), beacon_view.DETAIL_LINES - 6)  # the six lines above the filler come first
+        self.assertIn("THE END", self.page("backlog.html").split("<aside")[1])  # the list shortens it, the panel does not
+        self.assertNotIn("THE END", self.body("backlog.html"))
+
+    def test_events_tab(self):
+        self.render(FORMAT_2)
+        html = self.body("events.html")
+        for text in ("未結事故", "button text", "事故開啟", "Flaky logout", "Dark mode"):
+            self.assertIn(text, html)
+        self.assertNotIn("Session storage", html)  # finished work belongs to the history tab
+        self.assertIn('事件<b class="num danger">3</b>', html)
 
     def test_impossible_date_does_not_break_the_page(self):
         files = dict(FORMAT_2)

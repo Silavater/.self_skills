@@ -356,19 +356,20 @@ def parse_plan(text: str) -> dict:
 
 def parse_slices(text: str, part_key: str) -> list:
     """Slices from TODO headings, or from a closed PART's compact index table."""
-    def entry(part, slice_id, title, raw, goal=""):
+    def entry(part, slice_id, title, raw, lines, goal=""):
         keyword, date = normalize_status(raw, "slice")
         return {"part": (part or part_key).lower(), "id": slice_id.lower(), "title": shown(re.sub(r"^[\s:：—–-]+", "", title)),
-                "status": keyword, "statusRaw": clean(raw), "date": date, "goal": shown(goal)}
+                "status": keyword, "statusRaw": clean(raw), "date": date, "goal": shown(goal), "lines": lines}
 
     blocks: list = []
     block = None
-    for line, fenced in marked_lines(text):
+    for number, (line, fenced) in enumerate(marked_lines(text)):
         heading = None if fenced else HEADING.match(line)
         level = len(heading.group(1)) if heading else 0
         match = SLICE_START.match(heading.group(2)) if level > 1 else None
         if match and not (block and level > block["level"] and match.group(2).lower() == block["id"]):
-            block = {"level": level, "part": match.group(1), "id": match.group(2).lower(), "title": match.group(3), "lines": []}
+            block = {"level": level, "part": match.group(1), "id": match.group(2).lower(), "title": match.group(3), "lines": [],
+                     "start": number}
             blocks.append(block)
         elif heading and block and level <= block["level"]:
             block = None
@@ -379,15 +380,19 @@ def parse_slices(text: str, part_key: str) -> list:
         title, raw = block["title"], status_field(block["lines"])
         if raw is None:
             title, raw = title_status(title)
-        slices.append(entry(block["part"], block["id"], title, raw, labelled(block["lines"], "goal|目標")))
+        span = [block["start"], block["start"] + 1 + len(block["lines"])]  # [heading, end) in the file
+        slices.append(entry(block["part"], block["id"], title, raw, span, labelled(block["lines"], "goal|目標")))
     if slices:
         return slices
+    numbered = list(enumerate(text.split("\n")))
     for rows in tables(text):
         status_at = column(rows[0], ("status", "狀態"), 1)
         for cells in rows:
             match = SLICE_START.match(cells[0]) if cells else None
             if match and len(cells) > status_at:
-                slices.append(entry(match.group(1), match.group(2), match.group(3), cells[status_at]))
+                row = next((i for i, l in numbered if l.lstrip().startswith("|") and split_row(l)[:1] == cells[:1]), None)
+                span = [row, row + 1] if row is not None else None
+                slices.append(entry(match.group(1), match.group(2), match.group(3), cells[status_at], span))
     return slices
 
 
@@ -486,7 +491,7 @@ def parse_backlog(text: str) -> list:
             "raised": raised_on.group(1) if raised_on else None,
             "raisedIn": f"{raised_part.group(0)}-{raised_slice.group(0)}".lower() if raised_part and raised_slice else "",
             "lastSeen": max(seen, default=None), "escalate": shown(labelled(block, "escalate when|升級條件")),
-            "summary": shown(summary),
+            "summary": shown(summary), "lines": [start, end],
         })
     return items
 
@@ -698,7 +703,7 @@ def load_state(root) -> dict:
                 warn("done-not-archived", root / part["todo"], where=f"{part['key']}-{item['id']}")
             if item["date"]:
                 timeline.append({"date": item["date"], "source": "status", "kind": "slice-done", "part": part["key"],
-                                 "slice": item["id"], "title": item["title"] or item["id"], "path": part["todo"]})
+                                 "slice": item["id"], "title": item["title"] or item["id"], "path": part["todo"], "lines": item["lines"]})
     for part in parts:
         path = closed_todos.get(part["key"]) or closings.get(part["key"])
         if part["status"] != "done" and not (path and part["status"] is None):
@@ -733,7 +738,8 @@ def load_state(root) -> dict:
     for item in backlog:
         if item["raised"]:
             timeline.append({"date": item["raised"], "source": "field", "kind": "backlog-raised", "part": None, "slice": None,
-                             "title": f"{item['id']} {item['title']}".strip(), "path": relative(backlog_path)})
+                             "title": f"{item['id']} {item['title']}".strip(), "path": relative(backlog_path),
+                             "lines": item["lines"]})
     order = ("part-done", "slice-done", "slice-stopped", "incident-resolved", "incident-open", "backlog-raised")
     timeline.sort(key=lambda e: (e["date"] or "", -order.index(e["kind"]), e["part"] or "", e["slice"] or ""), reverse=True)
 

@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import argparse
 import datetime
+import hashlib
 import html
 import os
 import re
@@ -22,12 +23,13 @@ from pathlib import Path
 from urllib.parse import quote
 
 sys.dont_write_bytecode = True  # keep the skill folder free of __pycache__
-from beacon_state import LIVE, BeaconNotFound, clean, load_state, shown  # noqa: E402
+from beacon_state import HEADING, BeaconNotFound, clean, join_lines, load_state, read_text, shown, split_row  # noqa: E402
 
 # (file, label, method). A new tab is one line here and one method that returns its body.
 TABS = (
     ("index.html", "總覽", "overview"),
     ("history.html", "軌跡", "history"),
+    ("events.html", "事件", "events"),
     ("parts.html", "PART", "parts"),
     ("backlog.html", "BACKLOG", "backlog"),
     ("talk.html", "溝通", "talk"),
@@ -40,6 +42,10 @@ DONE_PARTS = 3  # more finished PARTs than this are folded into one line
 OPEN_ITEMS = 8  # longer backlog groups start folded
 STATUS_LENGTH = 28
 SUMMARY_LENGTH = 240
+DETAIL_LINES = 160  # a longer file ends its side panel with a link to the file
+LIST_ITEM = re.compile(r"^(\s*)(?:[-*+]|\d+[.)])\s+(?:\[([ xX])\]\s*)?(.*)$")
+FIELD_LINE = re.compile(r"^(?:\*\*)?(?:[A-Za-z][\w /()-]{0,30}|[\u4e00-\u9fff]{1,10})(?:\*\*)?\s*[:：]")  # "Status: done" starts its own line
+RULE = re.compile(r"^\s*(?:(?:-\s*){3,}|(?:\*\s*){3,}|(?:_\s*){3,})$")
 STATED = ("field", "status")  # dates somebody wrote down as the finish date; the rest are marked as guesses
 # status -> (icon, label, css class)
 STATUS = {
@@ -79,7 +85,7 @@ nav{display:flex;flex-wrap:wrap;gap:4px;border-bottom:1px solid var(--line);marg
 nav a{padding:7px 14px;border:1px solid transparent;border-bottom:0;border-radius:8px 8px 0 0;color:var(--muted);text-decoration:none}nav a:hover{color:var(--ink)}
 nav a[aria-current]{background:var(--surface);border-color:var(--line);color:var(--ink);font-weight:600;margin-bottom:-1px}
 nav b{font-size:12px;font-weight:600;margin-left:4px;padding:0 7px;border-radius:999px;background:var(--raised);border:1px solid var(--line)}
-nav b.alert{color:var(--warning);border-color:var(--warning)}
+nav b.alert{color:var(--warning);border-color:var(--warning)}nav b.danger{color:var(--critical);border-color:var(--critical)}
 .goal{max-width:120ch;margin-bottom:14px}
 .card{background:var(--surface);border:1px solid var(--line);border-radius:10px;padding:16px 18px;margin-bottom:16px}.slim{padding:10px 18px}
 .attention{background:var(--attention);border-color:var(--warning)}
@@ -103,7 +109,19 @@ ul.slices{margin-top:6px}ul.slices>li{display:grid;grid-template-columns:18px 72
 .flow{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,520px),1fr));gap:0 36px;align-items:start}
 .flow>.part:first-of-type,ul.flow.plain>li:first-child{border-top:1px solid var(--line);padding-top:12px}ul.flow.plain>li{padding:12px 0}
 .checks{margin:6px 0 0;padding-left:0;list-style:none}.checks li{font-size:14px}.checks .off{color:var(--muted)}
-footer{color:var(--muted);font-size:13px;margin-top:24px}
+footer{color:var(--muted);font-size:13px;margin-top:24px}.part h3 a{color:inherit;text-decoration-color:var(--axis)}
+/* Side panels: every page carries the details it links to; :target shows one, "#close" hides it again. */
+.detail{display:none}.detail:target{display:block;position:fixed;top:0;right:0;bottom:0;width:min(640px,94vw);overflow-y:auto;z-index:30;
+background:var(--surface);border-left:1px solid var(--line);box-shadow:-18px 0 40px rgba(0,0,0,.5);padding:0 24px 48px}
+@media (prefers-color-scheme:light){.detail:target{box-shadow:-18px 0 40px rgba(15,23,42,.18)}}
+.detail-head{position:sticky;top:0;z-index:1;background:var(--surface);padding:16px 0 10px;margin-bottom:14px;border-bottom:1px solid var(--line)}
+.detail-head h2{margin:2px 0 6px;font-size:19px}.close{float:right;margin:-4px -8px 0 12px;padding:2px 9px;border-radius:6px;font-size:18px;line-height:1.4;color:var(--muted);text-decoration:none}
+.close:hover{background:var(--raised);color:var(--ink)}.detail h3{font-size:14px;margin:16px 0 6px;color:var(--muted)}
+.md{font-size:14px;overflow-wrap:anywhere}.md>*{margin:0 0 8px}.md h3,.md h4,.md h5,.md h6{margin:16px 0 6px;color:var(--ink)}.md h3{font-size:16px}.md h4{font-size:15px}.md h5,.md h6{font-size:14px;color:var(--muted)}
+.md .li{display:grid;grid-template-columns:16px minmax(0,1fr);gap:0 4px;margin:0 0 3px calc(var(--d) * 18px)}.md blockquote{padding:2px 12px;border-left:3px solid var(--line);color:var(--muted)}
+.md pre{padding:8px 10px;background:var(--raised);border-radius:6px;overflow-x:auto;font-size:12px;line-height:1.5}.md pre code{background:none;padding:0}
+.md .table{overflow-x:auto}.md table{border-collapse:collapse;font-size:13px}.md th,.md td{border:1px solid var(--line);padding:3px 8px;text-align:left;vertical-align:top}.md th{background:var(--raised)}
+.md hr{border:0;border-top:1px solid var(--line);margin:12px 0}
 /* Timeline: each step is a box above the axis, its mark, and a box below. The scroller runs right to left so that it opens at the newest end. */
 .line{overflow-x:auto;direction:rtl;scrollbar-width:thin;padding-bottom:8px}.line:focus-visible{outline:2px solid var(--accent);outline-offset:4px}
 .line ol{direction:ltr;display:grid;grid-auto-flow:column;grid-template-rows:1fr 24px auto;width:max-content;min-width:100%;margin:0;padding:0;list-style:none}
@@ -206,12 +224,88 @@ def day_of(text):
         return None
 
 
+def markdown(text: str) -> str:
+    """HTML for a Markdown excerpt. Every piece of text is escaped; only the structure is kept:
+    headings, paragraphs, lists with check boxes, quotes, tables, code blocks and rules."""
+    out: list = []
+    block: dict = {"kind": None, "lines": []}
+
+    def flush():
+        kind, lines = block["kind"], block["lines"]
+        if kind == "p":
+            pieces: list = []
+            for line in lines:
+                if FIELD_LINE.match(line) or not pieces:
+                    pieces.append([])
+                pieces[-1].append(line)
+            out.append(f'<p>{"<br>".join(inline(join_lines(piece)) for piece in pieces)}</p>')
+        elif kind == "quote":
+            out.append(f"<blockquote>{inline(join_lines(lines))}</blockquote>")
+        elif kind == "item":
+            out.append(f'<div class="li" style="--d:{block["depth"]}"><span aria-hidden="true">{block["box"]}</span>'
+                       f"<span>{inline(join_lines(lines))}</span></div>")
+        elif kind == "code":
+            out.append(f"<pre><code>{esc(chr(10).join(lines))}</code></pre>")
+        elif kind == "table":
+            head = len(lines) > 1 and "-" in lines[1] and re.fullmatch(r"[\s|:-]+", lines[1])
+            rows = [split_row(line) for line in (lines[:1] + lines[2:] if head else lines)]
+            cells = ["".join(f"<{'th' if head and number == 0 else 'td'}>{inline(cell)}</{'th' if head and number == 0 else 'td'}>" for cell in row)
+                     for number, row in enumerate(rows)]
+            out.append(f'<div class="table"><table>{"".join(f"<tr>{row}</tr>" for row in cells)}</table></div>')
+        block.update(kind=None, lines=[])
+
+    for line in text.split("\n"):
+        stripped = line.strip()
+        if block["kind"] == "code":
+            if stripped.startswith("```"):
+                flush()
+            else:
+                block["lines"].append(line)
+            continue
+        if stripped.startswith("```"):
+            flush()
+            block["kind"] = "code"
+        elif not stripped:
+            flush()
+        elif stripped.startswith("|"):
+            if block["kind"] != "table":
+                flush()
+                block["kind"] = "table"
+            block["lines"].append(stripped)
+        elif HEADING.match(line):
+            flush()
+            heading = HEADING.match(line)
+            level = min(6, len(heading.group(1)) + 2)
+            out.append(f"<h{level}>{inline(heading.group(2))}</h{level}>")
+        elif RULE.match(line):
+            flush()
+            out.append("<hr>")
+        elif stripped.startswith(">"):
+            if block["kind"] != "quote":
+                flush()
+                block["kind"] = "quote"
+            block["lines"].append(re.sub(r"^(?:>\s?)+", "", stripped))
+        elif LIST_ITEM.match(line):
+            item = LIST_ITEM.match(line)
+            flush()
+            box = {"x": "☑", "X": "☑", " ": "☐"}.get(item.group(2) or "", "•")
+            block.update(kind="item", lines=[item.group(3)], depth=len(item.group(1).expandtabs(4)) // 2, box=box)
+        elif block["kind"] in ("p", "quote", "item"):  # a wrapped line
+            block["lines"].append(stripped)
+        else:
+            block.update(kind="p", lines=[stripped])
+    flush()
+    return "".join(out)
+
+
 class Page:
     def __init__(self, state: dict, out: Path, generated: datetime.datetime):
         self.state = state
         self.out = out
         self.root = Path(state["root"])
         self.generated = generated
+        self.details: dict = {}  # side panels linked from the page being written
+        self.files: dict = {}
 
     # --- frame ---------------------------------------------------------------
 
@@ -229,15 +323,20 @@ class Page:
     def document(self, file: str) -> str:
         state, current, stats = self.state, self.state["current"], self.state["stats"]
         label, method = next((label, method) for name, label, method in TABS if name == file)
-        waiting = len(self.waiting_items())
+        self.details = {}
+        body = getattr(self, method)()
+        panels = f'<aside aria-label="詳情">{"".join(self.details.values())}</aside>' if self.details else ""
+        waiting = self.waiting_count()
         questions = sum(len(part["questions"]) for part in state["parts"])
+        alerts = {"talk.html": " alert" if waiting else "", "events.html": " danger" if stats["openIncidents"] else ""}
         counts = {
-            "history.html": len(state["timeline"]), "parts.html": f'{stats["partsDone"]}/{stats["parts"]}',
+            "history.html": len(state["timeline"]), "events.html": sum(e["kind"] not in PROGRESS for e in state["timeline"]),
+            "parts.html": f'{stats["partsDone"]}/{stats["parts"]}',
             "backlog.html": sum(item["status"] in ("triage", "observing") for item in state["backlog"]), "talk.html": waiting + questions,
         }
         tabs = "".join(
             f'<a href="{name}"{" aria-current=page" if name == file else ""}>{esc(text)}'
-            + (f'<b class="num{" alert" if name == "talk.html" and waiting else ""}">{counts[name]}</b>' if counts.get(name) else "") + "</a>"
+            + (f'<b class="num{alerts.get(name, "")}">{counts[name]}</b>' if counts.get(name) else "") + "</a>"
             for name, text, _ in TABS
         )
         status = status_badge(current["status"], current["statusRaw"]) if current else status_badge(None, "沒有 CURRENT.md")
@@ -247,9 +346,9 @@ class Page:
             f'<title>{esc(state["name"])} · {esc(label)}</title><style>{CSS}</style></head><body><main>'
             f'<header><h1>{esc(state["name"])} <span class="chip">format {state["format"]}</span></h1>'
             f'<div class="small">{status} <span class="muted">· 產生於 {self.generated.strftime("%m/%d %H:%M")}</span></div></header>'
-            f'<nav aria-label="分頁">{tabs}</nav>{getattr(self, method)()}'
+            f'<nav aria-label="分頁">{tabs}</nav>{body}'
             f'<footer>由 beacon_view.py 於 {self.generated.strftime("%Y-%m-%d %H:%M")} 從 <code>.beacon/</code> 的 Markdown 產生；'
-            "內容以 Markdown 為準，請勿手改這個檔案。</footer></main></body></html>\n"
+            f"內容以 Markdown 為準，請勿手改這個檔案。</footer></main>{panels}</body></html>\n"
         )
 
     # --- tabs ----------------------------------------------------------------
@@ -261,17 +360,25 @@ class Page:
                 + self.warnings_card())
 
     def history(self) -> str:
+        return self.timeline_card() + self.by_month(self.state["timeline"])
+
+    def events(self) -> str:
+        happened = [event for event in self.state["timeline"] if event["kind"] not in PROGRESS]
+        intro = '<p class="small muted" style="margin-bottom:14px">時間軸下方那一排：事故、BACKLOG 提出、停下的 SLICE。點標題看詳情。</p>'
+        listing = self.by_month(happened) or card("事件", '<p class="muted">還沒有事故、BACKLOG 提出或停下的 SLICE。</p>')
+        return intro + self.incidents_card() + listing
+
+    def by_month(self, events: list) -> str:
         months: list = []
-        for event in self.state["timeline"]:
+        for event in events:
             key = event["date"][:7] if event["date"] else None
             if not months or months[-1][0] != key:
                 months.append((key, []))
             months[-1][1].append(event)
-        lists = "".join(
-            card(f'{f"{int(key[:4])} 年 {int(key[5:])} 月" if key else "日期不明"} <span class="small muted num">（{len(events)} 筆）</span>', self.days(events))
-            for key, events in months
+        return "".join(
+            card(f'{f"{int(key[:4])} 年 {int(key[5:])} 月" if key else "日期不明"} <span class="small muted num">（{len(group)} 筆）</span>', self.days(group))
+            for key, group in months
         )
-        return self.timeline_card() + lists
 
     def parts(self) -> str:
         return self.parts_card(full=True)
@@ -281,7 +388,7 @@ class Page:
 
     def talk(self) -> str:
         rows = [
-            f'<li><div class="small">{self.link(part["design"], esc(part["name"]))}</div>'
+            f'<li><div class="small">{self.part_link(part, esc(part["name"]))}</div>'
             + "".join(f'<div class="event"><span class="warning" aria-hidden="true">?</span><span>{inline(text)}</span></div>' for text in part["questions"]) + "</li>"
             for part in self.state["parts"] if part["questions"]
         ]
@@ -299,8 +406,13 @@ class Page:
                 items.append((TAGS.get(entry["tag"], entry["tag"]), inline(entry["text"])))
         for incident in self.state["incidents"]:
             if incident["status"] not in ("resolved", "abandoned") and incident["approval"]:
-                items.append(("核准", f'事故「{inline(incident["title"])}」：{inline(incident["approval"])} {self.link(incident["path"], "開啟紀錄")}'))
+                items.append(("核准", f'事故「{inline(incident["title"])}」：{inline(incident["approval"])} {self.incident_link(incident, "看事故")}'))
         return items
+
+    def waiting_count(self) -> int:
+        current = self.state["current"]
+        return len(current["waiting"] if current else []) + sum(
+            i["status"] not in ("resolved", "abandoned") and bool(i["approval"]) for i in self.state["incidents"])
 
     def waiting_card(self) -> str:
         current, items = self.state["current"], self.waiting_items()
@@ -356,9 +468,108 @@ class Page:
     def part_name(self, key) -> str:
         return next((part["name"] for part in self.state["parts"] if part["key"] == key), key or "")
 
+    def guess(self, event: dict) -> str:
+        return "" if event["source"] in STATED or not event["date"] else ' <span class="chip">日期推定</span>'
+
     def event_title(self, event: dict) -> str:
-        guess = "" if event["source"] in STATED or not event["date"] else ' <span class="chip">日期推定</span>'
-        return self.link(event["path"], inline(event["title"])) + guess
+        return self.event_link(event, inline(event["title"])) + self.guess(event)
+
+    # --- side panels -------------------------------------------------------------
+
+    def detail(self, key: str, label: str, build) -> str:
+        """A link that opens a side panel. Each panel is built once per page and placed at its end.
+        `build` returns (kicker HTML, title as Markdown, meta HTML, source file, body HTML)."""
+        name = "d-" + hashlib.sha1(key.encode("utf-8")).hexdigest()[:10]
+        if name not in self.details:
+            self.details[name] = ""  # taken, in case the panel links to itself
+            kicker, title, meta, path, body = build()
+            source = self.link(path, "開啟原檔") if path else ""
+            self.details[name] = (
+                f'<section id="{name}" class="detail" role="dialog" aria-label="{plain(title)}"><div class="detail-head">'
+                f'<a class="close" href="#close" title="關閉（也可以按上一頁）">✕</a><p class="small muted">{kicker}</p>'
+                f'<h2>{inline(title)}</h2><p class="small">{" · ".join(x for x in (meta, source) if x)}</p></div>'
+                f'{body or "<p class=muted>沒有更多內容。</p>"}</section>')
+        return f'<a href="#{name}">{label}</a>'
+
+    def excerpt(self, rel_path: str, lines=None) -> str:
+        """A project file, or lines [start, end) of it, as HTML."""
+        path = self.root / rel_path if rel_path else None
+        if not path or not path.is_file():
+            return ""
+        if rel_path not in self.files:
+            self.files[rel_path] = read_text(path).split("\n")
+        chunk = self.files[rel_path][lines[0]:lines[1]] if lines else self.files[rel_path]
+        more = len(chunk) - DETAIL_LINES
+        note = f'<p class="small muted">……後面還有 {more} 行，{self.link(rel_path, "開啟原檔")}看全部。</p>' if more > 0 else ""
+        return f'<div class="md">{markdown(chr(10).join(chunk[:DETAIL_LINES]))}{note}</div>'
+
+    def event_link(self, event: dict, label: str) -> str:
+        kind, lines = event["kind"], event.get("lines")
+        part = next((p for p in self.state["parts"] if p["key"] == event["part"]), None)
+        if kind == "part-done":
+            return self.part_link(part, label) if part else label
+        if kind == "backlog-raised":
+            item = next((i for i in self.state["backlog"] if i["lines"] == lines), None)
+            return self.backlog_link(item, label) if item else label
+        if kind.startswith("incident"):
+            incident = next((i for i in self.state["incidents"] if i["path"] == event["path"]), None)
+            return self.incident_link(incident, label) if incident else label
+        item = next((s for s in (part["slices"] if part else []) if s["id"] == event["slice"]), None)
+        if item and lines and event["path"] == part["todo"]:  # finished in the TODO, never archived
+            return self.slice_link(part, item, label)
+
+        def build():
+            where = "-".join(x for x in (event["part"], event["slice"]) if x)
+            kicker = f'{esc(KINDS[kind][1])} · {esc(where)} · {self.day_label(event["date"])}{self.guess(event)}'
+            return kicker, event["title"], status_badge(item["status"], item["statusRaw"]) if item else "", event["path"], self.excerpt(event["path"], lines)
+        return self.detail(f'{event["path"]}#{lines}', label, build)
+
+    def part_link(self, part: dict, label: str) -> str:
+        def build():
+            closing = next((e for e in self.state["timeline"] if e["kind"] == "part-done" and e["part"] == part["key"]), None)
+            source = closing["path"] if closing and closing["path"] else part["design"]
+            rows = "".join(f'<div class="event">{status_icon(s["status"])}<span><span class="muted num">{esc(s["id"])}</span> {inline(s["title"])}</span></div>'
+                           for s in part["slices"])
+            body = (f'<p>{inline(part["goal"])}</p>' if part["goal"] else "") + meter(sum(s["status"] == "done" for s in part["slices"]), len(part["slices"]), part["name"])
+            body += f"<h3>SLICE</h3>{rows}" if rows else ""
+            body += f'<h3>{"封存紀錄" if closing and closing["path"] else "設計"}</h3>{self.excerpt(source)}' if source else ""
+            meta = status_badge(part["status"], part["statusRaw"]) + (f' · 完成 {self.day_label(closing["date"])}{self.guess(closing)}' if closing and closing["date"] else "")
+            return "PART", part["name"], meta, source, body
+        return self.detail(f'part:{part["key"]}', label, build)
+
+    def slice_link(self, part: dict, item: dict, label: str) -> str:
+        def build():
+            meta = status_badge(item["status"], item["statusRaw"]) + (f' · {self.day_label(item["date"])}' if item["date"] else "")
+            return f'SLICE · {esc(part["name"])} · {esc(item["id"])}', item["title"] or item["id"], meta, part["todo"], self.excerpt(part["todo"], item["lines"])
+        return self.detail(f'{part["todo"]}#{item["lines"]}', label, build)
+
+    def slice_title(self, part: dict, item: dict) -> str:
+        """The archive when there is one, else the TODO entry."""
+        archived = next((e for e in self.state["timeline"] if e["kind"] in ("slice-done", "slice-stopped") and e["part"] == part["key"]
+                         and e["slice"] == item["id"] and e["path"] != part["todo"]), None)
+        label = inline(item["title"] or item["id"])
+        return self.event_link(archived, label) if archived else self.slice_link(part, item, label)
+
+    def backlog_link(self, item: dict, label: str) -> str:
+        def build():
+            meta = " · ".join(x for x in (status_badge(item["status"], item["statusRaw"]), esc(item["type"]),
+                                          f'提出 {self.day_label(item["raised"])}' if item["raised"] else "") if x)
+            return f'BACKLOG · {esc(item["id"] or "—")}', item["title"], meta, ".beacon/BACKLOG.md", self.excerpt(".beacon/BACKLOG.md", item["lines"])
+        return self.detail(f'.beacon/BACKLOG.md#{item["lines"]}', label, build)
+
+    def incident_link(self, incident: dict, label: str) -> str:
+        def build():
+            where = "-".join(x for x in (incident["part"], incident["slice"]) if x)
+            dates = [f"開啟 {incident['opened']}" if incident["opened"] else "", f"解決 {incident['resolved']}" if incident["resolved"] else ""]
+            meta = " · ".join(x for x in (status_badge(incident["status"], incident["statusRaw"]), *map(esc, dates)) if x)
+            return f'事故{" · " + esc(where) if where else ""}', incident["title"], meta, incident["path"], self.excerpt(incident["path"])
+        return self.detail(f'{incident["path"]}#None', label, build)
+
+    def current_link(self, label: str) -> str:
+        def build():
+            current = self.state["current"]
+            return "CURRENT", "目前的 CURRENT.md", status_badge(current["status"], current["statusRaw"]), ".beacon/CURRENT.md", self.excerpt(".beacon/CURRENT.md")
+        return self.detail(".beacon/CURRENT.md#None", label, build) if self.state["current"] else label
 
     def past_step(self, column: dict) -> tuple:
         rows, closing = [], []  # the end of a PART is never folded away
@@ -366,7 +577,7 @@ class Page:
             icon, label, css = KINDS[event["kind"]]
             mark = f'<span class="{css}" aria-hidden="true">{icon}</span>'
             if event["kind"] == "part-done":
-                closing.append(list_row(mark, f"<b>{label}</b>"))
+                closing.append(list_row(mark, self.event_link(event, f"<b>{label}</b>")))
             else:
                 number = re.sub(r"^slice-", "", event["slice"] or "")
                 rows.append(list_row(mark, f'<span class="muted num">{esc(number)}</span> {self.event_title(event)}', event["title"]))
@@ -396,13 +607,13 @@ class Page:
         badge = status_badge(current["status"], current["statusRaw"]) if current else status_badge(None, "沒有 CURRENT.md")
         if under_way:
             name = " · ".join(x for x in (part["name"] if part else current["part"], current["slice"]) if x)
-            body = f'<b>{esc(name)}</b>' + (f'<div style="font-size:15px;margin:2px 0 6px">{inline(title)}</div>' if title else "") + badge
+            body = f'<b>{self.current_link(esc(name))}</b>' + (f'<div style="font-size:15px;margin:2px 0 6px">{inline(title)}</div>' if title else "") + badge
             body += meter(sum(s["done"] for s in current["scope"]), len(current["scope"]), "範圍進度")
         else:
             body = f'<b>沒有進行中的 SLICE</b><div style="margin-top:4px">{badge}</div>' + (f'<div class="muted">準備中：{esc(part["name"])}</div>' if part else "")
-        waiting, incidents = len(self.waiting_items()), self.state["stats"]["openIncidents"]
+        waiting, incidents = self.waiting_count(), self.state["stats"]["openIncidents"]
         notes = [list_row('<span class="warning" aria-hidden="true">!</span>', f'<a href="talk.html">等你處理 {waiting} 件</a>')] if waiting else []
-        notes += [list_row('<span class="critical" aria-hidden="true">!</span>', f"未結事故 {incidents} 件")] if incidents else []
+        notes += [list_row('<span class="critical" aria-hidden="true">!</span>', f'<a href="events.html">未結事故 {incidents} 件</a>')] if incidents else []
         icon, _, css = STATUS.get(current["status"] if current else None, ("?", "", "accent"))
         day = self.generated
         return ("now", f"現在 {day.month}/{day.day}", f'<div class="box">{body}</div>', f'<div class="box{" alert" if incidents else ""}">{folded_list(notes)}</div>' if notes else "", icon, css)
@@ -416,10 +627,11 @@ class Page:
         later = [p for wanted in (("active", "designing", "planned"), ("blocked", "deferred")) for p in self.state["parts"]
                  if p["status"] in wanted and p is not part]
         if later:
-            rows = [list_row(status_icon(p["status"]), esc(p["name"]), p["goal"]) for p in later]
+            rows = [list_row(status_icon(p["status"]), self.part_link(p, esc(p["name"])), p["goal"]) for p in later]
             boxes.append(f'<div class="box"><span class="muted">之後的 PART</span>{folded_list(rows, NEXT_ITEMS)}</div>')
         if left:
-            rows = [list_row(status_icon(s["status"]), f'<span class="muted num">{esc(re.sub("^slice-", "", s["id"]))}</span> {inline(s["title"])}', s["title"]) for s in left]
+            rows = [list_row(status_icon(s["status"]), f'<span class="muted num">{esc(re.sub("^slice-", "", s["id"]))}</span> '
+                             f'{self.slice_link(part, s, inline(s["title"] or s["id"]))}', s["title"]) for s in left]
             boxes.append(f'<div class="box"><b>{esc(part["name"])}</b>{folded_list(rows, NEXT_ITEMS)}</div>')
         return [("next", "接下來", "".join(boxes), "", "", "idle")] if boxes else []
 
@@ -524,7 +736,7 @@ class Page:
 
     def incidents_card(self) -> str:
         rows = [
-            f'<li class="row two"><div>{self.link(i["path"], inline(i["title"]))}<div class="small muted">'
+            f'<li class="row two"><div>{self.incident_link(i, inline(i["title"]))}<div class="small muted">'
             f'{esc(" · ".join(x for x in ("-".join(y for y in (i["part"], i["slice"]) if y), i["opened"] and "開啟 " + i["opened"]) if x))}</div></div>'
             f'{status_badge(i["status"], i["statusRaw"])}</li>'
             for i in self.state["incidents"] if i["status"] not in ("resolved", "abandoned")
@@ -538,7 +750,7 @@ class Page:
         body = meter(sum(s["status"] == "done" for s in slices), len(slices), part["name"])
         if full:
             lines = "".join(
-                f'<li>{status_icon(s["status"])}<span class="num small muted">{esc(s["id"])}</span><span>{inline(s["title"])}</span>'
+                f'<li>{status_icon(s["status"])}<span class="num small muted">{esc(s["id"])}</span><span>{self.slice_title(part, s)}</span>'
                 f'<span class="small muted">{esc(STATUS[s["status"]][1] if s["status"] in STATUS else (s["statusRaw"] or "未標示")[:24])}'
                 f'{" · " + esc(s["date"][5:].replace("-", "/")) if s["date"] else ""}</span></li>'
                 for s in slices
@@ -547,7 +759,7 @@ class Page:
             links = [self.link(part["design"], "設計") if part["design"] else "", self.link(part["todo"], "SLICE 清單") if part["todo"] else ""]
             body += f'<p class="small" style="margin-top:6px">{" · ".join(l for l in links if l)}</p>' if any(links) else ""
         goal = f'<p class="small muted{"" if full else " clamp"}" style="--lines:1" title="{plain(part["goal"])}">{inline(part["goal"])}</p>' if part["goal"] else ""
-        return (f'<div class="part{" current" if active else ""}"><div class="row two"><h3>{esc(part["name"])}</h3>'
+        return (f'<div class="part{" current" if active else ""}"><div class="row two"><h3>{self.part_link(part, esc(part["name"]))}</h3>'
                 f'{status_badge(part["status"], part["statusRaw"])}</div>{goal}{body}</div>')
 
     def parts_card(self, full: bool = False) -> str:
@@ -586,7 +798,7 @@ class Page:
                     meta.append("升級條件：" + inline(item["escalate"]))
                 if item["status"] is None:
                     meta.append("狀態：" + esc((item["statusRaw"] or "未標示")[:60]))
-                out.append(f'<li><div><code>{esc(item["id"] or "—")}</code> <strong>{inline(item["title"])}</strong></div>'
+                out.append(f'<li><div><code>{esc(item["id"] or "—")}</code> <strong>{self.backlog_link(item, inline(item["title"]))}</strong></div>'
                            f'<div class="small muted">{" · ".join(meta)}</div>'
                            f'{"<div class=small>" + inline(shorten(item["summary"])) + "</div>" if item["summary"] else ""}</li>')
             return f'<ul class="plain flow">{"".join(out)}</ul>'
