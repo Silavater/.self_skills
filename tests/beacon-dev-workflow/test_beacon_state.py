@@ -413,6 +413,20 @@ class ArchiveTest(BeaconStateTest):
         self.assertEqual(events["part-002", "fb1"]["title"], "Feedback round")
         self.assertEqual(len(events), 5)  # two slices, two extras, one PART
 
+    def test_finished_slice_without_an_archive_is_still_on_the_timeline(self):
+        todo = FORMAT_2["parts/part-002-login/TODO.md"].replace("Status: planned", "Status: done — 2026-01-19")
+        state, events = self.events({"parts/part-002-login/TODO.md": todo})
+        self.assertEqual((events["part-002", "slice-003"]["date"], events["part-002", "slice-003"]["path"]),
+                         ("2026-01-19", ".beacon/parts/part-002-login/TODO.md"))
+        self.assertEqual(self.codes(state), ["done-not-archived"])
+        undated = {"parts/part-002-login/TODO.md": todo.replace("done — 2026-01-19", "done")}
+        self.assertNotIn(("part-002", "slice-003"), self.events(undated)[1])
+
+    def test_open_questions_of_unfinished_parts(self):
+        design = "# DESIGN\n\n## Open Questions\n\n- Which size?\n- None\n"
+        state, _ = self.events({"parts/part-001-setup/DESIGN.md": design, "parts/part-002-login/DESIGN.md": design})
+        self.assertEqual([p["questions"] for p in state["parts"]], [[], ["Which size?"], []])
+
     def test_contradicting_statuses_are_reported(self):
         todo = FORMAT_2["parts/part-002-login/TODO.md"].replace("Status: done — 2026-01-12, def5678", "Status: active")
         files = {"parts/part-002-login/TODO.md": todo}

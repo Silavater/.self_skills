@@ -625,8 +625,10 @@ def load_state(root) -> dict:
             slices = parse_slices(read_text(todo), key)
         for item in slices:
             check_status(item, todo, f"{item['part']}-{item['id']}")
-        design = folder / "DESIGN.md" if folder else None
-        part.update(slices=slices, design=relative(design) if design and design.is_file() else "", todo=relative(todo))
+        design = folder / "DESIGN.md" if folder and (folder / "DESIGN.md").is_file() else None
+        undecided = sections(read_text(design)) if design and part["status"] != "done" else {}
+        part.update(slices=slices, design=relative(design), todo=relative(todo),
+                    questions=bullets(find_section(undecided, "open questions", "待決", "未決")))
         parts.append(part)
 
     # CURRENT and the last verification result of its slice
@@ -688,6 +690,15 @@ def load_state(root) -> dict:
             "date": date, "source": source, "kind": "slice-stopped" if status in STOPPED else "slice-done", "part": part_key,
             "slice": slice_id if item else label, "title": (item or {}).get("title") or archive_title(path), "path": relative(path),
         })
+    for part in parts:  # finished slices without an archive of their own
+        for item in part["slices"]:
+            if item["status"] != "done" or (part["key"], item["id"]) in claimed:
+                continue
+            if plan["format"] >= 2:
+                warn("done-not-archived", root / part["todo"], where=f"{part['key']}-{item['id']}")
+            if item["date"]:
+                timeline.append({"date": item["date"], "source": "status", "kind": "slice-done", "part": part["key"],
+                                 "slice": item["id"], "title": item["title"] or item["id"], "path": part["todo"]})
     for part in parts:
         path = closed_todos.get(part["key"]) or closings.get(part["key"])
         if part["status"] != "done" and not (path and part["status"] is None):

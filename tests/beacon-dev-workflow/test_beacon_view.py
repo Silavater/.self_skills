@@ -3,6 +3,8 @@
 Run from the repository root:
   python -m unittest discover -s tests/beacon-dev-workflow -v
 """
+import datetime
+import re
 import shutil
 import subprocess
 import sys
@@ -12,7 +14,8 @@ from pathlib import Path
 
 sys.dont_write_bytecode = True
 from test_beacon_state import FORMAT_2, make_project  # noqa: E402  (same folder, added by discover -s)
-import beacon_view  # noqa: E402  (test_beacon_state puts scripts/ on the path)
+import beacon_state  # noqa: E402  (test_beacon_state puts scripts/ on the path)
+import beacon_view  # noqa: E402
 
 REPO = Path(__file__).resolve().parents[2]
 SCRIPTS = REPO / "skills" / "dev" / "beacon-dev-workflow" / "scripts"
@@ -36,6 +39,71 @@ class TextTest(unittest.TestCase):
         self.assertEqual(beacon_view.shorten("short", 8), "short")
 
 
+class TimelineTest(unittest.TestCase):
+    """The steps of the timeline, rendered on a fixed day."""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self._tmp.name)
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def steps(self, files, limit=None, day=(2026, 1, 20)):
+        """[(kind, html of the step)] in order."""
+        state = beacon_state.load_state(make_project(self.root, files))
+        html = beacon_view.Page(state, self.root, datetime.datetime(*day)).timeline_card(limit)
+        return re.findall(r'<li class="step (\w+)"[^>]*>(.*?</div></div>|.*?)(?=<li class="step|</ol>)', html, re.S)
+
+    def test_past_now_and_next_in_order(self):
+        steps = self.steps(FORMAT_2)
+        self.assertEqual([kind for kind, _ in steps], ["lanes", "past", "past", "past", "past", "now", "next"])
+        texts = [text for _, text in steps]
+        for number, words in [(1, ("1/5", "part-001-setup", "Create the repo", "PART 完成")), (2, ("1/10", "Flaky logout")),
+                              (3, ("1/12", "Session storage", "Dark mode")), (4, ("1/13", "事故開啟", "button text")),
+                              (5, ("現在 1/20", "Login form", "1/2", "等你處理 3 件", "未結事故 1 件")), (6, ("接下來", "Polish", "part-003-later"))]:
+            for word in words:
+                with self.subTest(step=number, word=word):
+                    self.assertIn(word, texts[number])
+        self.assertNotIn("Login form", texts[6])  # the current slice is not "next"
+        self.assertIn('<i class="critical" data-icon="!"', texts[4])  # the mark on the axis itself
+
+    def test_one_step_per_day_and_part(self):
+        files = {**FORMAT_2, "done/part-002-login/part-002-slice-003-done-current.md": "Completed: 2026-01-12\n",
+                 "done/part-001-setup/part-001-slice-002-done-current.md": "Completed: 2026-01-12\n\n# Late fix\n"}
+        same_day = [text for kind, text in self.steps(files) if "1/12" in text]
+        self.assertEqual(len(same_day), 2)
+        self.assertIn("Late fix", same_day[0])  # PARTs keep the order of the PLAN
+        self.assertTrue("Session storage" in same_day[1] and "Polish" in same_day[1])
+
+    def test_long_pauses_are_written_on_the_axis(self):
+        self.assertNotIn("gap", [kind for kind, _ in self.steps(FORMAT_2)])
+        self.assertIn("隔 28 天", "".join(text for kind, text in self.steps(FORMAT_2, day=(2026, 2, 10)) if kind == "gap"))
+        self.assertIn("隔 5 個月", "".join(text for kind, text in self.steps(FORMAT_2, day=(2026, 6, 12)) if kind == "gap"))
+
+    def test_overview_keeps_the_newest_steps(self):
+        steps = self.steps(FORMAT_2, limit=2)
+        self.assertEqual([kind for kind, _ in steps], ["lanes", "gap", "past", "past", "now", "next"])
+        self.assertIn("更早的 2 格", steps[1][1])
+        self.assertIn("1/13", steps[3][1])
+
+    def test_end_of_a_part_is_never_folded(self):
+        files = dict(FORMAT_2)
+        for number in range(2, 12):
+            files[f"done/part-001-setup/part-001-slice-{number:03}-done-current.md"] = f"Completed: 2026-01-05\n\n# Step {number}\n"
+        first = self.steps(files)[1][1]
+        self.assertIn("還有 5 個", first)
+        self.assertGreater(first.index("PART 完成"), first.index("</details>"))
+
+    def test_undated_work_comes_first_and_a_quiet_project_still_has_a_now(self):
+        steps = self.steps({"PLAN.md": "# Plan\n\n| PART | Status | Goal |\n|---|---|---|\n| part-001 | done | x |\n",
+                            "CURRENT.md": "# CURRENT\n\nStatus: planning-only\n"})
+        self.assertEqual([kind for kind, _ in steps], ["past", "now"])  # no lanes: nothing happened below the axis
+        self.assertIn("日期不明", steps[0][1])
+        self.assertIn("沒有進行中的 SLICE", steps[1][1])
+        self.assertEqual([kind for kind, _ in self.steps({"PLAN.md": "# Plan\n"})][-1], "now")
+
+
 class BeaconViewTest(unittest.TestCase):
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()
@@ -56,17 +124,25 @@ class BeaconViewTest(unittest.TestCase):
     def page(self, name="index.html"):
         return (self.view / name).read_text(encoding="utf-8")
 
-    def test_index_shows_every_section(self):
+    def test_every_tab_is_written_and_linked(self):
         proc = self.render(FORMAT_2)
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        for file, label, _ in beacon_view.TABS:
+            with self.subTest(file=file):
+                html = self.page(file)
+                for other, _, _ in beacon_view.TABS:
+                    self.assertIn(f'<a href="{other}"', html)
+                self.assertEqual(html.count("aria-current"), 2)  # the style rule and this tab
+                self.assertIn(f'<a href="{file}" aria-current=page>{label}', html)
+
+    def test_overview(self):
+        self.render(FORMAT_2)
         html = self.page()
         for text in ("等你處理", "Which button text?", "決策", "驗收", "Pick the button text.",  # waiting + incident approval
-                     "Login form", "part-002-login", "1/3", "卡住", "Button text undecided",  # current part and blockers
-                     "通過", "開發軌跡", "SLICE 完成", "PART 完成", "事故開啟",  # result and timeline
-                     "BACKLOG", "Flaky logout", "觀察中", "最後出現 2026-01-15", "history.html"):
+                     "Login form", "part-002-login", "卡住", "Button text undecided", "通過",  # current work
+                     "時間軸", "現在", "接下來", "PART 進度", "1/3 · SLICE 2/4"):
             self.assertIn(text, html)
         self.assertNotIn("格式提醒", html)  # nothing to warn about
-        self.assertIn('<b class="num">1/3</b><span class="small muted">PART 完成</span>', html)
 
     def test_history_lists_every_event_by_month(self):
         self.render(FORMAT_2)
@@ -74,19 +150,35 @@ class BeaconViewTest(unittest.TestCase):
         self.assertIn("2026 年 1 月", html)
         self.assertEqual(html.count('class="event"'), 6)
 
+    def test_parts_and_backlog_tabs(self):
+        self.render(FORMAT_2)
+        for text in ("Session storage", "Polish", "part-003-later", "1/3"):
+            self.assertIn(text, self.page("parts.html"))
+        for text in ("Flaky logout", "觀察中", "最後出現 2026-01-15"):
+            self.assertIn(text, self.page("backlog.html"))
+
+    def test_talk_tab_lists_what_is_undecided(self):
+        design = "# DESIGN\n\n## Open Questions\n\n- Keep a `remember me` box?\n"
+        self.render({**FORMAT_2, "parts/part-002-login/DESIGN.md": design, "parts/part-001-setup/DESIGN.md": design.replace("remember me", "old topic")})
+        html = self.page("talk.html")
+        self.assertIn("Keep a <code>remember me</code> box?", html)
+        self.assertNotIn("old topic", html)  # its PART is finished
+        self.assertIn("Which button text?", html)
+        self.assertIn('溝通<b class="num alert">4</b>', html)  # three items wait, one question is open
+
     def test_content_is_escaped(self):
         files = dict(FORMAT_2)
         files["BACKLOG.md"] = files["BACKLOG.md"].replace("Flaky logout", "<script>alert(1)</script>")
         files["CURRENT.md"] = files["CURRENT.md"].replace("Which button text?", 'x" onmouseover="alert(2)')
         self.render(files)
-        html = self.page() + self.page("history.html")
+        html = "".join(self.page(file) for file, _, _ in beacon_view.TABS)
         self.assertNotIn("<script", html)
         self.assertIn("&lt;script&gt;alert(1)&lt;/script&gt;", html)
         self.assertNotIn('onmouseover="alert', html)
 
     def test_page_is_self_contained_and_ignored_by_git(self):
         self.render(FORMAT_2)
-        html = self.page() + self.page("history.html")
+        html = "".join(self.page(file) for file, _, _ in beacon_view.TABS)
         self.assertNotRegex(html, r"https?://")
         self.assertNotIn("<link", html)
         self.assertEqual((self.view / ".gitignore").read_text(encoding="utf-8"), "*\n")
@@ -111,7 +203,7 @@ class BeaconViewTest(unittest.TestCase):
         self.assertNotIn("日期推定", self.page("history.html"))
         files["parts/part-002-login/TODO.md"] = files["parts/part-002-login/TODO.md"].replace("done — 2026-01-12, def5678", "done")
         self.render(files)
-        self.assertEqual(self.page("history.html").count("日期推定"), 1)
+        self.assertEqual(self.page("history.html").count("日期推定"), 2)  # on the timeline and in the list
 
     def test_current_without_a_slice_id_is_still_shown(self):
         files = dict(FORMAT_2)
