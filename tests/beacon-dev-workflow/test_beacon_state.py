@@ -417,6 +417,11 @@ class ArchiveTest(BeaconStateTest):
         todo = FORMAT_2["parts/part-002-login/TODO.md"].replace("Status: done — 2026-01-12, def5678", "Status: active")
         files = {"parts/part-002-login/TODO.md": todo}
         self.assertEqual(self.codes(self.events(files)[0]), ["archived-not-done"])
+        for slice_id, codes in [("slice-001", ["current-mismatch"]), ("slice-003", ["current-mismatch"]), ("slice-002", [])]:
+            with self.subTest(current=slice_id):
+                current = FORMAT_2["CURRENT.md"].replace("Slice: slice-002", f"Slice: {slice_id}")
+                restored = {"CURRENT.md": current, "parts/part-002-login/TODO.md": FORMAT_2["parts/part-002-login/TODO.md"]}
+                self.assertEqual(self.codes(self.events(restored)[0]), codes)
         files["PLAN.md"] = FORMAT_2["PLAN.md"].replace("| part-002-login | active |", "| part-002-login | done — 2026-01-30 |")
         self.assertEqual(self.codes(self.events(files)[0]), ["archived-not-done", "open-slice-in-done-part", "open-slice-in-done-part"])
 

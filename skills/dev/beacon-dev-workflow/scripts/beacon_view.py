@@ -402,6 +402,8 @@ class Page:
         code = w["code"]
         if code == "unknown-status":
             return f'{file}：{esc(w["where"])} 的狀態「{esc(w["raw"][:80])}」不在標準用詞裡'
+        if code == "current-mismatch":
+            return f'{file}：還停在 {esc(w["where"])}，清單上它是「{esc(w["raw"][:80])}」'
         if code == "archived-not-done":
             return f'{file}：{esc(w["where"])} 已經封存到 done/，清單卻還寫「{esc(w["raw"][:80])}」'
         if code == "open-slice-in-done-part":

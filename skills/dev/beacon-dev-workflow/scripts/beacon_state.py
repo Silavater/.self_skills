@@ -59,6 +59,7 @@ ADAPT = {
 }
 STOPPED = ("deferred", "abandoned", "blocked")  # archived without being finished
 OPEN = ("planned", "ready", "active", "recovering")
+LIVE = ("active", "recovering", "blocked")
 
 PART = r"part-\d+(?:\.\d+)?[A-Za-z]?"
 SLICE = r"slice-[A-Za-z0-9]+(?:-[A-Za-z0-9]+|\.\d+)*"  # slice-001, slice-B, slice-007-recovery, slice-005-alt.1
@@ -700,6 +701,9 @@ def load_state(root) -> dict:
             date, source = max(slice_dates), "slices"
         timeline.append({"date": date, "source": source, "kind": "part-done", "part": part["key"], "slice": None,
                          "title": part["name"], "path": relative(path)})
+    item = slices_of.get(current["part"], {}).get(current["slice"]) if current and current["status"] in LIVE else None
+    if item and item["status"] and item["status"] not in LIVE:
+        warn("current-mismatch", current_path, where=f"{current['part']}-{item['id']}", raw=item["statusRaw"] or item["status"])
     for part in parts:  # statuses that contradict each other
         for item in part["slices"]:
             if item["status"] in OPEN and ((part["key"], item["id"]) in claimed or part["status"] == "done"):
