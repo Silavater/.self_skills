@@ -185,13 +185,13 @@ class Page:
                           f'<mxGeometry x="{x}" y="{y}" width="{width}" height="{height}" as="geometry"/></mxCell>')
         return cell
 
-    def edge(self, source: str, target: str, exit_: tuple, entry: tuple, points=(), label="", dashed=False) -> None:
+    def edge(self, source: str, target: str, exit_: tuple, entry: tuple, points=(), label="", dashed=False, label_at=0.0) -> None:
         style = (EDGE + ("dashed=1;dashPattern=6 4;" if dashed else "")
                  + f"exitX={exit_[0]};exitY={exit_[1]};exitDx=0;exitDy=0;entryX={entry[0]};entryY={entry[1]};entryDx=0;entryDy=0;")
         array = "".join(f'<mxPoint x="{x}" y="{y}"/>' for x, y in points)
         array = f'<Array as="points">{array}</Array>' if array else ""
         self.cells.append(f'<mxCell id="{self.new_id("e")}" value="{esc(label)}" style="{style}" edge="1" parent="1" source="{source}" target="{target}">'
-                          f'<mxGeometry relative="1" as="geometry">{array}</mxGeometry></mxCell>')
+                          f'<mxGeometry{f" x={chr(34)}{label_at}{chr(34)}" if label_at else ""} relative="1" as="geometry">{array}</mxGeometry></mxCell>')
 
     def text(self, words: str, x: int, y: int, width: int, height: int, extra: str = "") -> None:
         self.cells.append(f'<mxCell id="{self.new_id("t")}" value="{esc(words)}" style="text;{TEXT}align=left;verticalAlign=middle;{extra}" vertex="1" parent="1">'
@@ -266,6 +266,8 @@ def draw(sid: str, info: dict, titles: dict) -> tuple:
         return top + height // 2
 
     lanes = {"left": 0, "right": 0}
+    end = len(column) - 1
+    into_end: list = []  # (source cell, exit, points before the shared line, label)
 
     def above(index: int) -> int:
         return rows[index][0] - 12
@@ -279,6 +281,15 @@ def draw(sid: str, info: dict, titles: dict) -> tuple:
         lanes[name] += 1
         if name == "left":
             page.edge(cell, ids[target], (0, 0.5), (0, 0.5), [(x, start_y), (x, middle(target))], label, dashed)
+            return
+        if target == end and not dashed:  # joins the shared line into the end box
+            lanes[name] -= 1
+            if from_bottom:
+                top, height = rows[source]
+                below = top + height + 10
+                into_end.append((cell, (0.5, 1), [(MAIN_X + MAIN_W // 2, below)], below, label))
+            else:
+                into_end.append((cell, (1, 0.5), [], start_y, label))
             return
         into = [(x, above(target)), (ENTRY_X, above(target))]
         if from_bottom:
@@ -311,11 +322,27 @@ def draw(sid: str, info: dict, titles: dict) -> tuple:
                     page.edge(cell, ids[back], (0.5, 1), (ENTRY, 0), [(SIDE_X + SIDE_W // 2, above(back)), (ENTRY_X, above(back))], "回來", dashed=True)
                 else:
                     lane_edge((cell, side_top + side_height // 2), back, "回來", dashed=True)
+            if target[0] == "go" and kind == "act-jump":  # handing the work over finishes this section
+                lane_edge((cell, side_top + side_height // 2), len(column) - 1)
         elif kind == "link" and target[0] == "call":  # a bare "→ S##, then step N" drawn in the column
             lane_edge(index, node_of(target[3]), "回來", dashed=True, from_bottom=True)
+        elif kind == "link":  # a bare "→ S##": the section ends with the handover
+            end = len(column) - 1
+            drawn = next(i for i in range(index + 1, len(column)) if column[i][0] != "skip")
+            if drawn == end:
+                page.edge(ids[index], ids[end], (0.5, 1), (0.5, 0))
+            else:
+                lane_edge(index, end, from_bottom=True)
         elif target[0] in ("step", "done") and kind in ("decision", "act-jump"):
             goal = node_of(target[1]) if target[0] == "step" else len(column) - 1
             lane_edge(index, goal, yes)
+
+    bus = LANE_RIGHT + lanes["right"] * LANE_STEP
+    for cell, exit_, points, level, label in into_end:
+        page.edge(cell, ids[end], exit_, (ENTRY, 0), points + [(bus, level), (bus, above(end)), (ENTRY_X, above(end))],
+                  label, label_at=-0.8 if label else 0.0)
+    if into_end:
+        lanes["right"] += 1
 
     # legend
     legend_y = y + 6
