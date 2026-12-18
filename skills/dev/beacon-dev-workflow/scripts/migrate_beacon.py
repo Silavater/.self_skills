@@ -16,8 +16,9 @@ Without --apply nothing is written. The list has two parts:
 
   Items for the user to decide, which are listed and never changed: statuses outside the
   vocabulary, statuses that contradict each other, finished SLICEs of unfinished PARTs that
-  format 2 will report as not archived, status pages of the project's own, and live Beacon
-  files or project documents that still name the old PowerShell scripts.
+  format 2 will report as not archived, a blocked CURRENT whose waits belong under Waiting On
+  User, status pages of the project's own, live Beacon files or project documents that still
+  name the old PowerShell scripts, and copies of this skill inside the project that differ.
 
 --apply first backs up .beacon/ as a zip outside the project unless git already holds a clean
 copy of it. Python 3.8+, standard library only.
@@ -86,6 +87,11 @@ def git_holds_clean_copy(root: Path) -> bool:
     return tracked and not dirty
 
 
+def files_of(folder: Path) -> dict:
+    """{relative path: bytes} of a skill folder, without caches."""
+    return {p.relative_to(folder).as_posix(): p.read_bytes() for p in folder.rglob("*") if p.is_file() and "__pycache__" not in p.parts}
+
+
 def old_script_lines(path: Path) -> list:
     """Line numbers that name UnitTestCore.ps1 or init_beacon.ps1."""
     return [number for number, text in enumerate(read_text(path).split("\n"), 1) if OLD_SCRIPTS.search(text)]
@@ -117,6 +123,8 @@ def plan(root: Path) -> dict:
     # CURRENT: a Waiting On User section
     if current and not current["hasWaiting"]:
         auto.append((".beacon/CURRENT.md: add a `## Waiting On User` section with `None`", ("waiting", beacon / "CURRENT.md", None)))
+        if current["status"] == "blocked":
+            decide.append(".beacon/CURRENT.md: CURRENT is blocked; once migrated, write what it waits for under Waiting On User instead of `None`")
 
     # verification: the Python runner in place of UnitTestCore.ps1
     folder = beacon / "verification"
@@ -172,6 +180,11 @@ def plan(root: Path) -> dict:
         if numbers:
             decide.append(f"{relative(root, path)}: an old PowerShell script is named on line{'s' if len(numbers) > 1 else ''} "
                           f"{', '.join(map(str, numbers))}; point it at the Python tools, or leave it as history")
+    skill = files_of(SCRIPTS.parent)
+    for copy in sorted({*root.glob(".*/skills/beacon-dev-workflow"), *root.glob(".skills/beacon-dev-workflow")}):
+        if copy.resolve() != SCRIPTS.parent and (copy / "SKILL.md").is_file() and files_of(copy) != skill:
+            decide.append(f"{relative(root, copy)}: a copy of the Beacon skill that differs from this one, which agents here may load; "
+                          "replace it with this version, or delete it to use the installed one")
     return {"auto": auto, "decide": decide, "notes": notes, "format": state["format"]}
 
 

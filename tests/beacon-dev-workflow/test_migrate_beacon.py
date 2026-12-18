@@ -8,6 +8,7 @@ Run from the repository root:
 import datetime
 import io
 import json
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -276,6 +277,24 @@ class MigrateTest(unittest.TestCase):
         self.assertFalse(any("view/index.html" in item for item in decide))
         self.assertTrue(any(item.startswith("AGENTS.md: an old PowerShell script is named on line 3") for item in decide))
         self.assertTrue(any("waiting for the designer" in item and "planned" in item for item in decide))
+
+    def test_blocked_current_asks_for_its_waits(self):
+        files = dict(FORMAT_1)
+        files["CURRENT.md"] = FORMAT_1["CURRENT.md"].replace("Status: planning-only", "Status: blocked - waiting for the designer")
+        make_project(self.root, files)
+        decide = migrate_beacon.plan(self.root)["decide"]
+        self.assertTrue(any(item.startswith(".beacon/CURRENT.md: CURRENT is blocked") for item in decide))
+
+    def test_older_copies_of_the_skill_in_the_project_are_listed(self):
+        make_project(self.root, FORMAT_1)
+        for folder in (".agents/skills", ".skills", ".claude/skills", ".opencode/skills"):
+            shutil.copytree(SCRIPTS.parent, self.root / folder / "beacon-dev-workflow", ignore=shutil.ignore_patterns("__pycache__"))
+        (self.root / ".agents/skills/beacon-dev-workflow/SKILL.md").write_bytes(b"older rules")
+        (self.root / ".skills/beacon-dev-workflow/scripts/unit_test_core.py").write_bytes(b"older runner")  # same SKILL.md
+        (self.root / ".claude/skills/beacon-dev-workflow/scripts/UnitTestCore.ps1").write_bytes(b"left over")
+        found = [item.split(":")[0] for item in migrate_beacon.plan(self.root)["decide"] if "copy of the Beacon skill" in item]
+        self.assertEqual(found, [".agents/skills/beacon-dev-workflow", ".claude/skills/beacon-dev-workflow",
+                                 ".skills/beacon-dev-workflow"])  # .opencode holds this very version
 
     def test_active_slice_gets_a_note(self):
         files = dict(FORMAT_1)
