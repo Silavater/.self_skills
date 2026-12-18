@@ -276,6 +276,11 @@ class Format2Test(BeaconStateTest):
         self.assertNotIn("format-1", self.codes(preview))
         self.assertIn("done-not-archived", self.codes(preview))
 
+    def test_closed_parts_are_not_checked_for_archives(self):
+        files = dict(FORMAT_2)
+        del files["done/part-001-setup/part-001-slice-001-done-current.md"]
+        self.assertNotIn("done-not-archived", self.codes(self.load(files)))  # part-001 is done: history
+
 
 class SliceSpellingTest(unittest.TestCase):
     def one(self, text):

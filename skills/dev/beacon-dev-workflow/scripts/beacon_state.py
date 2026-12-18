@@ -747,7 +747,7 @@ def load_state(root, as_format: int | None = None) -> dict:
         for item in part["slices"]:
             if item["status"] != "done" or (part["key"], item["id"]) in claimed:
                 continue
-            if rules >= 2:
+            if rules >= 2 and part["status"] in ("planned", "designing", "active", "blocked"):  # closed PARTs are history
                 warn("done-not-archived", root / part["todo"], where=f"{part['key']}-{item['id']}")
             if item["date"]:
                 timeline.append({"date": item["date"], "source": "status", "kind": "slice-done", "part": part["key"],

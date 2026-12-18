@@ -54,7 +54,7 @@ The overview ends with the places that drift from the templates. They never stop
 | `unknown-status` | A status does not start with a word from the Status Vocabulary. | Start it with a vocabulary word; keep notes after it. |
 | `current-mismatch` | CURRENT points at a SLICE that its TODO does not show as live. | Update the TODO status, or promote the right SLICE. |
 | `archived-not-done` | `done/` has a snapshot of a SLICE that the TODO still shows as open. | Set the TODO status to `done`. |
-| `done-not-archived` | A SLICE is `done` in its TODO but has no snapshot in `done/` (format 2). | Archive its CURRENT snapshot. |
+| `done-not-archived` | A SLICE of an unfinished PART is `done` in its TODO but has no snapshot in `done/` (format 2). | Archive its CURRENT snapshot. |
 | `open-slice-in-done-part` | A PART is `done` but one of its SLICEs is still open. | Close the SLICE as `done`, `deferred`, or `abandoned`. |
 | `part-not-in-plan` | A `parts/` folder has no row in the PLAN table. | Add the row. |
 | `part-folder-missing` | An active PART has no `parts/` folder. | Create its DESIGN and TODO. |

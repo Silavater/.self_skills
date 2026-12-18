@@ -7,17 +7,17 @@
 Without --apply nothing is written. The list has two parts:
 
   Automatic changes, the only things --apply does:
-  - put `Completed: YYYY-MM-DD` at the top of each archive whose finish date can be worked out;
-    a date that was only guessed gets `(estimated: <where it came from>)`
+  - put `Completed: YYYY-MM-DD` at the top of each archive that lacks it; a date that was only
+    guessed gets `(estimated: <where it came from>)`, and the file's own date is the last guess
   - add a `## Waiting On User` section with `None` to CURRENT when it has none
   - put the Python runner next to the manifest and remove UnitTestCore.ps1, once the runner
     reads the manifest
   - add `Beacon format: 2` under the PLAN title, last, and only when the changes above worked
 
   Items for the user to decide, which are listed and never changed: statuses outside the
-  vocabulary, statuses that contradict each other, archives without any date, finished SLICEs
-  that format 2 will report as not archived, status pages of the project's own, and live
-  Beacon files or project documents that still name the old PowerShell scripts.
+  vocabulary, statuses that contradict each other, finished SLICEs of unfinished PARTs that
+  format 2 will report as not archived, status pages of the project's own, and live Beacon
+  files or project documents that still name the old PowerShell scripts.
 
 --apply first backs up .beacon/ as a zip outside the project unless git already holds a clean
 copy of it. Python 3.8+, standard library only.
@@ -41,7 +41,7 @@ import unit_test_core  # noqa: E402
 SCRIPTS = Path(__file__).resolve().parent
 DOCS = ("AGENTS.md", "CLAUDE.md", "AgentRule.md", "README.md", "GEMINI.md")
 OLD_SCRIPTS = re.compile(r"UnitTestCore\.ps1|init_beacon\.ps1")
-GUESSED = ("header", "git", "slices")  # date sources that are worked out, not written down
+GUESSED = ("header", "git", "slices", "file date")  # date sources that are worked out, not written down
 MESSAGES = {
     "current-mismatch": "CURRENT points at {where}, which its TODO shows as '{raw}'",
     "archived-not-done": "{where} has an archive in done/, but its TODO still says '{raw}'",
@@ -108,10 +108,10 @@ def plan(root: Path) -> dict:
             continue
         if event["source"] in ("field", "estimated"):
             continue
-        if not event["date"]:
-            decide.append(f"{event['path']}: no finish date could be worked out; write `Completed: YYYY-MM-DD` by hand or leave it")
-            continue
-        line = f"Completed: {event['date']}" + (f" (estimated: {event['source']})" if event["source"] in GUESSED else "")
+        date, source = event["date"], event["source"]
+        if not date:  # nothing in the files or in git: the day the archive was last written
+            date, source = datetime.date.fromtimestamp(path.stat().st_mtime).isoformat(), "file date"
+        line = f"Completed: {date}" + (f" (estimated: {source})" if source in GUESSED else "")
         auto.append((f"{event['path']}: add `{line}` at the top", ("completed", path, line)))
 
     # CURRENT: a Waiting On User section

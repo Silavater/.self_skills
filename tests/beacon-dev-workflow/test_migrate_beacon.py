@@ -5,6 +5,7 @@ Samples are written here; none come from real projects.
 Run from the repository root:
   python -m unittest discover -s tests/beacon-dev-workflow -v
 """
+import datetime
 import io
 import json
 import subprocess
@@ -61,6 +62,10 @@ Status: done — 2026-02-03
 ### part-001-slice-002: Save button
 
 Status: done
+
+### part-001-slice-003: Undo
+
+Status: done — 2026-02-04
 """,
     "parts/part-002-search/TODO.md": """# part-002 TODO
 
@@ -84,7 +89,7 @@ Verify with `powershell -File .beacon/verification/UnitTestCore.ps1 -Part part-0
     "done/part-001-store/part-001-slice-001-done-current.md": "# part-001-slice-001 File format\n\nAll good.\n",
     # date only near the top of the file: estimated
     "done/part-001-store/part-001-slice-002-done-current.md": "# part-001-slice-002 Save button\n\nVerified 2026-02-05 by hand.\n",
-    # no date anywhere: for the user
+    # no date anywhere, not even in git: the file's own date
     "done/part-002-search/part-002-slice-001-done-current.md": "# part-002-slice-001 Index\n",
     # the PART closing TODO: its date comes from its slices
     "done/part-001-store/part-001-done-todo.md": "# part-001 TODO (closed)\n\nAll slices are archived.\n",
@@ -139,8 +144,10 @@ class MigrateTest(unittest.TestCase):
         self.assertIn("copy the Python runner", out)
         self.assertIn("remove `UnitTestCore.ps1`", out)
         self.assertIn("PLAN.md: add `Beacon format: 2`", out)
-        self.assertIn("part-002-slice-001-done-current.md: no finish date could be worked out", out)
-        self.assertIn("finished but not archived in done/: part-002-slice-003", out)
+        written = datetime.date.fromtimestamp(self.beacon("done/part-002-search/part-002-slice-001-done-current.md").stat().st_mtime)
+        self.assertIn(f"part-002-slice-001-done-current.md: add `Completed: {written.isoformat()} (estimated: file date)`", out)
+        self.assertIn("finished but not archived in done/: part-002-slice-003;", out)
+        self.assertNotIn("part-001-slice-003", out)  # its PART is closed: history, not a warning
         self.assertIn("DESIGN.md: an old PowerShell script is named on line 3", out)
         self.assertIn("Nothing was changed.", out)
 
@@ -173,8 +180,8 @@ class MigrateTest(unittest.TestCase):
         self.assertEqual(self.beacon("verification/unit_test_core.py").read_bytes(), (SCRIPTS / "unit_test_core.py").read_bytes())
 
         # what the user decides is left alone
-        for name in ("done/part-002-search/part-002-slice-001-done-current.md", "parts/part-002-search/DESIGN.md",
-                     "parts/part-002-search/TODO.md", "verification/manifest.json"):
+        self.assertIn(b"(estimated: file date)\n\n# part-002-slice-001", self.beacon("done/part-002-search/part-002-slice-001-done-current.md").read_bytes())
+        for name in ("parts/part-002-search/DESIGN.md", "parts/part-002-search/TODO.md", "verification/manifest.json"):
             self.assertEqual(self.beacon(name).read_bytes(), before[f".beacon/{name}"], name)
 
         state = beacon_state.load_state(self.root)
