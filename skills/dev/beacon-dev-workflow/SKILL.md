@@ -49,6 +49,7 @@ Use this skill to make repository work auditable through `.beacon/`: plan, desig
 - Completed CURRENT and PART TODO states must be archived.
 - Name PARTs and write `Status:` lines as defined in `references/beacon-artifacts.md` (Naming, Status Vocabulary).
 - If CURRENT conflicts with PLAN, DESIGN, TODO, BACKLOG, done, or incidents, stop and reconcile before implementation.
+- After each step that changes `.beacon/`, refresh the user's progress pages with `scripts/beacon_view.py`. Never edit `.beacon/view/` or read it for state.
 
 ## Hard Stops
 
@@ -69,7 +70,8 @@ Stop and ask (record the question in CURRENT's Waiting On User) or open an incid
 - SLICE contract, sizing, split/merge rules: `references/slice-contract.md`
 - Incident V1 and recovery gates: `references/recovery-protocol.md`
 - UnitTestCore, manifest, results, and QA reporting: `references/verification.md`
-- Optional helpers: `scripts/init_beacon.py`, `scripts/unit_test_core.py`
+- Progress pages, what they read, and format warnings: `references/progress-pages.md`
+- Optional helpers: `scripts/init_beacon.py`, `scripts/unit_test_core.py`, `scripts/beacon_view.py`
 
 ## Verification
 
@@ -81,3 +83,4 @@ Before claiming completion, prove:
 - verification command or manual QA report is named
 - done snapshots start with `Completed: YYYY-MM-DD`
 - incidents were opened/resolved when recovery rules required them
+- `scripts/beacon_view.py` ran after the last change to `.beacon/`

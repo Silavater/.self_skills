@@ -396,6 +396,43 @@ def parse_slices(text: str, part_key: str) -> list:
     return slices
 
 
+ANSWER = re.compile(r"\s+(?:→|->)\s+")
+
+
+def waiting_section(text: str) -> tuple:
+    """(open items, answered items) of a Waiting On User section.
+
+    Open: `- [decision] question`. Answered: `- [x] [decision] question → answer (YYYY-MM-DD)`."""
+    waiting, answered = [], []
+    for lines in list_items(text):
+        box = CHECKBOX.match(lines[0])
+        item = shown(join_lines(lines))
+        if is_empty(item):
+            continue
+        match = re.match(r"^\[([\w-]+)\]\s*(.*)$", item, re.S)
+        tag, body = (match.group(1).lower(), match.group(2)) if match else ("", item)
+        if box and box.group(1) in "xX":
+            pieces = ANSWER.split(body, maxsplit=1)
+            answer = pieces[1] if len(pieces) > 1 else ""
+            date = DATE.search(answer) or DATE.search(body)
+            answered.append({"tag": tag, "question": pieces[0], "answer": answer, "date": date.group(1) if date else None})
+        else:
+            waiting.append({"tag": tag, "text": body})
+    return waiting, answered
+
+
+def open_questions(text: str) -> list:
+    """Questions still open; a checked or struck-through one is settled."""
+    found = []
+    for lines in list_items(text):
+        if re.match(r"^\s*(?:[-*]|\d+[.)])\s+(?:\[[xX]\]|~~)", lines[0]):
+            continue
+        question = shown(join_lines(lines))
+        if not is_empty(question):
+            found.append(question)
+    return found
+
+
 def parse_current(text: str) -> dict:
     lines = text.split("\n")
     head = lines[:next((i for i, l in enumerate(lines) if l.startswith("## ")), len(lines))]
@@ -412,16 +449,13 @@ def parse_current(text: str) -> dict:
         box = CHECKBOX.match(item[0])
         if box:
             scope.append({"done": box.group(1) in "xX", "text": shown(join_lines([box.group(2)] + item[1:]))})
-    waiting = []
-    for item in bullets(find_section(parts, "waiting on user", "等你處理")):
-        match = re.match(r"^\[([\w-]+)\]\s*(.*)$", item, re.S)
-        waiting.append({"tag": match.group(1).lower() if match else "", "text": match.group(2) if match else item})
+    waiting, answered = waiting_section(find_section(parts, "waiting on user", "等你處理"))
     manual = labelled(find_section(parts, "verification plan").split("\n"), "manual qa")
     incident = first_paragraph(find_section(parts, "recovery incident"))
     return {
         "status": keyword, "statusRaw": clean(raw), "part": part.group(0).lower() if part else None,
         "slice": slice_.group(0).lower() if slice_ else None, "sliceText": shown(slice_text),
-        "goal": shown(first_paragraph(find_section(parts, "goal"))), "scope": scope, "waiting": waiting,
+        "goal": shown(first_paragraph(find_section(parts, "goal"))), "scope": scope, "waiting": waiting, "answered": answered,
         "hasWaiting": any(key.startswith(("waiting on user", "等你處理")) for key in parts),
         "blockers": bullets(find_section(parts, "current blockers", "blockers")),
         "manualQa": "" if is_empty(manual) else shown(manual), "incident": "" if is_empty(incident) else shown(incident),
@@ -633,7 +667,7 @@ def load_state(root) -> dict:
         design = folder / "DESIGN.md" if folder and (folder / "DESIGN.md").is_file() else None
         undecided = sections(read_text(design)) if design and part["status"] != "done" else {}
         part.update(slices=slices, design=relative(design), todo=relative(todo),
-                    questions=bullets(find_section(undecided, "open questions", "待決", "未決")))
+                    questions=open_questions(find_section(undecided, "open questions", "待決", "未決")))
         parts.append(part)
 
     # CURRENT and the last verification result of its slice
@@ -655,6 +689,16 @@ def load_state(root) -> dict:
             if match and match.group(0).lower() == current["part"] and isinstance(items, dict):
                 found = match_id(current["slice"], [key.lower() for key in items])
                 result = next((v for key, v in items.items() if key.lower() == found and isinstance(v, dict)), None)
+
+    # The user's answers: checked Waiting On User items in CURRENT and in archived snapshots, newest first
+    decisions = [{**item, "path": relative(current_path)} for item in (current["answered"] if current else [])]
+    for path in sorted((beacon / "done").rglob("*.md")) if (beacon / "done").is_dir() else []:
+        text = read_text(path)
+        if "waiting on user" in text.lower():
+            for item in waiting_section(find_section(sections(text), "waiting on user", "等你處理"))[1]:
+                if all((item["question"], item["answer"]) != (known["question"], known["answer"]) for known in decisions):
+                    decisions.append({**item, "path": relative(path)})
+    decisions.sort(key=lambda item: item["date"] or "", reverse=True)
 
     incidents = []
     for path in sorted((beacon / "incidents").glob("*.md")) if (beacon / "incidents").is_dir() else []:
@@ -748,7 +792,7 @@ def load_state(root) -> dict:
     all_slices = [s for part in parts for s in part["slices"]]
     return {
         "name": root.name, "root": str(root), "format": plan["format"], "goal": plan["goal"], "parts": parts,
-        "current": current, "result": result, "incidents": incidents, "backlog": backlog, "timeline": timeline,
+        "current": current, "result": result, "decisions": decisions, "incidents": incidents, "backlog": backlog, "timeline": timeline,
         "warnings": warnings,
         "stats": {
             "parts": len(parts), "partsDone": sum(p["status"] == "done" for p in parts),

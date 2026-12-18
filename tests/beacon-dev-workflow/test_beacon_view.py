@@ -303,6 +303,15 @@ class BeaconViewTest(unittest.TestCase):
         self.assertIn("THE END", self.page("backlog.html").split("<aside")[1])  # the list shortens it, the panel does not
         self.assertNotIn("THE END", self.body("backlog.html"))
 
+    def test_talk_tab_lists_the_answers(self):
+        current = FORMAT_2["CURRENT.md"].replace("- [decision] Which button text?", "- [x] [decision] Which button text? → **Sign in** (2026-01-14)")
+        self.render({**FORMAT_2, "CURRENT.md": current})
+        html = self.body("talk.html")
+        self.assertIn("你回答過的 <span class=\"small muted num\">（1）</span>", html)
+        self.assertIn("→ <strong><strong>Sign in</strong> (2026-01-14)</strong>", html)
+        self.assertNotIn("Which button text?</div><span class=\"chip\">決策", html)  # no longer waiting
+        self.assertIn("出處", html)
+
     def test_events_tab(self):
         self.render(FORMAT_2)
         html = self.body("events.html")

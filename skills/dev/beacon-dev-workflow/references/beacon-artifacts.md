@@ -24,7 +24,10 @@ This reference defines `.beacon/` artifact boundaries. Keep active files short a
     manifest.json
     unit_test_core.py
     results.json
+  view/
 ```
+
+`view/` holds the progress pages that `scripts/beacon_view.py` generates. It is ignored by git; never edit it or read it for state (see `references/progress-pages.md`).
 
 Do not add optional `decisions/` or `reports/` unless the current project explicitly needs them.
 
@@ -249,9 +252,9 @@ None
 
 `## Waiting On User` rules:
 
-- One open item per line, tagged `[decision]`, `[approval]`, `[manual-qa]`, or `[input]`. Write `None` when nothing is waiting.
-- Remove an item once it is resolved, and record the outcome where it belongs: DESIGN, TODO, or the done evidence.
-- When promoting the next SLICE, carry unresolved items into the new CURRENT.
+- One item per line, tagged `[decision]`, `[approval]`, `[manual-qa]`, or `[input]`. Write `None` when the section is empty.
+- When the user answers, keep the item, check it, and add the answer and date: `- [x] [decision] Which button text? → Sign in (2026-01-14)`. Also record the outcome where it belongs: DESIGN, TODO, or the done evidence.
+- When promoting the next SLICE, carry open items into the new CURRENT and leave answered ones in the archived snapshot; the progress pages list them from there.
 - Add `[manual-qa]` only after automated verification passes and the SLICE waits for the user's manual check.
 
 ## BACKLOG.md

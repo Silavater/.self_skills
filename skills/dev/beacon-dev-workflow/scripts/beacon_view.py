@@ -393,9 +393,20 @@ class Page:
             for part in self.state["parts"] if part["questions"]
         ]
         body = f'<ul class="plain flow">{"".join(rows)}</ul>' if rows else '<p class="muted">沒有完成的 PART 都沒有待決問題。</p>'
+        decided = self.state["decisions"]
+        answers = "".join(
+            f'<li class="row two"><div><span class="chip">{esc(TAGS.get(d["tag"], d["tag"]) or "回答")}</span> {inline(d["question"])}'
+            f'<div style="margin-top:2px">→ <strong>{inline(d["answer"]) if d["answer"] else "（沒有寫下回答）"}</strong></div></div>'
+            f'<span class="small muted">{self.day_label(d["date"])} · {self.file_link(d["path"], "出處")}</span></li>'
+            for d in decided
+        )
         return self.waiting_card() + card(
             f'還沒定案的問題 <span class="small muted num">（{sum(len(p["questions"]) for p in self.state["parts"])}）</span>',
-            '<p class="small muted" style="margin-bottom:10px">來自各 PART 的 DESIGN「Open Questions」，只列還沒完成的 PART。</p>' + body)
+            '<p class="small muted" style="margin-bottom:10px">來自各 PART 的 DESIGN「Open Questions」，只列還沒完成的 PART。</p>' + body
+        ) + card(
+            f'你回答過的 <span class="small muted num">（{len(decided)}）</span>',
+            '<p class="small muted" style="margin-bottom:10px">CURRENT 與 done/ 封存檔裡打勾的 Waiting On User，最新的在前。</p>'
+            + (f'<ul class="plain">{answers}</ul>' if answers else '<p class="muted">還沒有紀錄。</p>'))
 
     # --- what waits on the user ------------------------------------------------
 
@@ -564,6 +575,11 @@ class Page:
             meta = " · ".join(x for x in (status_badge(incident["status"], incident["statusRaw"]), *map(esc, dates)) if x)
             return f'事故{" · " + esc(where) if where else ""}', incident["title"], meta, incident["path"], self.excerpt(incident["path"])
         return self.detail(f'{incident["path"]}#None', label, build)
+
+    def file_link(self, rel_path: str, label: str) -> str:
+        def build():
+            return "檔案", rel_path.replace(".beacon/", "", 1), "", rel_path, self.excerpt(rel_path)
+        return self.detail(f"{rel_path}#None", label, build)
 
     def current_link(self, label: str) -> str:
         def build():

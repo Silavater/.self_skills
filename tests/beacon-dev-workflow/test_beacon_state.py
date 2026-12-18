@@ -312,6 +312,19 @@ class DisplayTextTest(BeaconStateTest):
         self.assertEqual(state["current"]["scope"][0]["text"], "no `__pycache__` in **scripts**")
         self.assertEqual(state["parts"][1]["slices"][1]["title"], "Run `x.py`")
 
+    def test_answered_items_become_decisions(self):
+        current = FORMAT_2["CURRENT.md"].replace(
+            "- [manual-qa] Check the form on a phone", "- [x] [manual-qa] Check the form on a phone → passed (2026-01-14)\n- [ ] [input] The logo file")
+        state = self.load({**FORMAT_2, "CURRENT.md": current, "done/part-002-login/part-002-slice-001-done-current.md":
+                           "Completed: 2026-01-12\n\n## Waiting On User\n- [x] [decision] Keep sessions? → Yes, 30 days (2026-01-11)\n"
+                           "- [x] [decision] Keep sessions? → Yes, 30 days (2026-01-11)\n- [x] [approval] Ship it\n"})
+        self.assertEqual([(w["tag"], w["text"]) for w in state["current"]["waiting"]], [("decision", "Which button text?"), ("input", "The logo file")])
+        self.assertEqual([(d["tag"], d["question"], d["answer"], d["date"], d["path"].split("/")[-1]) for d in state["decisions"]], [
+            ("manual-qa", "Check the form on a phone", "passed (2026-01-14)", "2026-01-14", "CURRENT.md"),
+            ("decision", "Keep sessions?", "Yes, 30 days (2026-01-11)", "2026-01-11", "part-002-slice-001-done-current.md"),
+            ("approval", "Ship it", "", None, "part-002-slice-001-done-current.md"),  # checked without a written answer
+        ])
+
     def test_wrapped_list_items_are_read_to_the_end(self):
         files = dict(FORMAT_2)
         files["CURRENT.md"] = files["CURRENT.md"].replace(
@@ -436,7 +449,7 @@ class ArchiveTest(BeaconStateTest):
         self.assertEqual((backlog[span[0]], backlog[span[1]]), ("### backlog-001: Flaky logout", "### backlog-002: Dark mode"))
 
     def test_open_questions_of_unfinished_parts(self):
-        design = "# DESIGN\n\n## Open Questions\n\n- Which size?\n- None\n"
+        design = "# DESIGN\n\n## Open Questions\n\n- Which size?\n- ~~Which color?~~ → blue (2026-01-03)\n- [x] Which font? → Inter\n- None\n"
         state, _ = self.events({"parts/part-001-setup/DESIGN.md": design, "parts/part-002-login/DESIGN.md": design})
         self.assertEqual([p["questions"] for p in state["parts"]], [[], ["Which size?"], []])
 
