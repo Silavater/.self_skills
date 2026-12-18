@@ -5,6 +5,8 @@
 This document explains the Beacon development workflow as a Mermaid flowchart.
 It is meant for humans reading the repository, not as executable Beacon state.
 
+For what to do in a specific situation (finishing a slice, a failing check, a decision, manual QA, and more), see the 19 scenario flowcharts in [BEACON_SCENARIOS.md](BEACON_SCENARIOS.md).
+
 Mermaid is useful here because Beacon is a process with strict state transitions:
 planning artifacts authorize design, design authorizes slices, exactly one slice
 becomes executable through `CURRENT.md`, and failed work must move through an
