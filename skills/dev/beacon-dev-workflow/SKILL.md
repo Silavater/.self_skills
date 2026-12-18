@@ -72,7 +72,7 @@ Stop and ask (record the question in CURRENT's Waiting On User) or open an incid
 - UnitTestCore, manifest, results, and QA reporting: `references/verification.md`
 - Progress pages, what they read, and format warnings: `references/progress-pages.md`
 - Step-by-step playbooks for common situations: `references/scenarios.md`
-- Optional helpers: `scripts/init_beacon.py`, `scripts/unit_test_core.py`, `scripts/beacon_view.py`
+- Optional helpers: `scripts/init_beacon.py`, `scripts/unit_test_core.py`, `scripts/beacon_view.py`, `scripts/migrate_beacon.py`
 
 ## Verification
 

@@ -275,12 +275,14 @@ When: PLAN has no `Beacon format: 2` line, or the artifacts drift from the templ
 2. Write new or changed files with the current templates, but leave `Beacon format: 2` out of PLAN until the project is migrated.
 3. If the project still has `verification/UnitTestCore.ps1`, run it as described in `references/verification.md` until the project is migrated.
 4. If the user does not want a full migration → done.
-5. Plan the migration as its own SLICE that lists every file it will change.
-6. Question for the user: approve this list? → S08, then step 7.
-7. If the user approved it, mark the migration SLICE `ready`; it is promoted when CURRENT is free (S03 step 9).
+5. Between SLICEs, while CURRENT is `planning-only`, run `python <skill folder>/scripts/migrate_beacon.py --root <project root>`. It lists the automatic changes and the items for the user to decide, and changes nothing.
+6. Question for the user: apply the automatic changes, and how to settle each listed item? → S08, then step 7.
+7. If the user declined → done.
+8. Run it again with `--apply`; it backs up `.beacon/` first unless git holds a clean copy.
+9. Settle each listed item as the user decided, then run the script once more: it should list no automatic change.
 
-Done when: the work goes on with new files on the current templates, or an approved migration SLICE is `ready`.
-Rules: `references/beacon-artifacts.md` (Format Version); `references/verification.md` (Runner Modes); `references/progress-pages.md` (Format Warnings)
+Done when: the work goes on with new files on the current templates, or the project is on format 2 and every listed item is settled.
+Rules: `references/beacon-artifacts.md` (Format Version); `references/verification.md` (Runner Modes); `references/progress-pages.md` (Format Warnings, Dates)
 
 ## S19 See where the project stands
 

@@ -231,6 +231,9 @@ class BeaconViewTest(unittest.TestCase):
         files["parts/part-002-login/TODO.md"] = files["parts/part-002-login/TODO.md"].replace("done — 2026-01-12, def5678", "done")
         self.render(files)
         self.assertEqual(self.body("history.html").count("日期推定"), 2)  # on the timeline and in the list
+        files["done/part-002-login/part-002-slice-001-done-current.md"] = "Completed: 2026-01-12 (estimated: header)\n\n# x\n"
+        self.render(files)  # a migration wrote the guess down; it stays a guess
+        self.assertEqual(self.body("history.html").count("日期推定"), 2)
 
     def test_current_without_a_slice_id_is_still_shown(self):
         files = dict(FORMAT_2)

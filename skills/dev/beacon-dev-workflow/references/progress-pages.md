@@ -43,7 +43,7 @@ The finish date of an archived SLICE or PART comes from, in order:
 5. another date near the top of the archive, skipping start, promote and ruling dates
 6. the first git commit of the archive
 
-Dates from steps 4–6 are marked as guesses. Write `Completed: YYYY-MM-DD` and they never are.
+Dates from steps 4–6 are marked as guesses. Write `Completed: YYYY-MM-DD` and they never are; a `Completed:` line that says `estimated` (the migration writes those) stays marked as a guess.
 
 ## Format Warnings
 
@@ -59,6 +59,6 @@ The overview ends with the places that drift from the templates. They never stop
 | `part-not-in-plan` | A `parts/` folder has no row in the PLAN table. | Add the row. |
 | `part-folder-missing` | An active PART has no `parts/` folder. | Create its DESIGN and TODO. |
 | `done-missing-completed` | An archive lacks `Completed: YYYY-MM-DD` at the top (format 2). | Add the line. |
-| `done-missing-completed-many` | The same, counted once for a format 1 project. | Add dates while migrating. |
+| `done-missing-completed-many` | The same, counted once for a format 1 project. | Migrate the project; it adds the dates it can work out. |
 | `current-long`, `backlog-long` | CURRENT is over 250 lines, or BACKLOG over 500. | Move history to `done/` or `incidents/`. |
 | `format-1` | PLAN has no `Beacon format: 2` line. | Migrate the project. |

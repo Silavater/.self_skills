@@ -62,6 +62,7 @@ python .beacon/verification/unit_test_core.py --part part-001
 python .beacon/verification/unit_test_core.py --part part-001 --slice slice-001
 python .beacon/verification/unit_test_core.py --part part-001 --slice slice-002 --include-dependencies
 python .beacon/verification/unit_test_core.py --all
+python .beacon/verification/unit_test_core.py --list
 ```
 
 Behavior:
@@ -71,12 +72,13 @@ Behavior:
 - PART mode runs all SLICE commands for that PART
 - ALL mode runs every PART in manifest order
 - manual QA is reported, not executed
+- `--list` checks the manifest and prints what each SLICE declares; nothing runs and `results.json` is left alone
 - missing commands for non-design slices are warnings by default and failures with `--strict`
 - the runner must not invent commands
 - exit codes: `0` all passed, `1` a check failed, `2` usage or manifest error
 - each run updates `results.json` with the latest result per SLICE; done evidence still belongs in `done/`
 
-Format 1 projects may still have `.beacon/verification/UnitTestCore.ps1`. Until the project is migrated, run it with `powershell -NoProfile -ExecutionPolicy Bypass -File .beacon/verification/UnitTestCore.ps1 -Part part-001 -Slice slice-001`.
+Format 1 projects may still have `.beacon/verification/UnitTestCore.ps1`. The migration (`scripts/migrate_beacon.py`, S18 in `references/scenarios.md`) replaces it with the Python runner. Until then, run it with `powershell -NoProfile -ExecutionPolicy Bypass -File .beacon/verification/UnitTestCore.ps1 -Part part-001 -Slice slice-001`.
 
 ## Verification Target Rules
 

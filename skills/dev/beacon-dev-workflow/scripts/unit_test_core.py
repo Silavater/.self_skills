@@ -8,6 +8,7 @@ Python 3.8+, standard library only. init_beacon.py copies this file into
   python .beacon/verification/unit_test_core.py --part part-001 --slice slice-002 --include-dependencies
   python .beacon/verification/unit_test_core.py --part part-001
   python .beacon/verification/unit_test_core.py --all [--strict]
+  python .beacon/verification/unit_test_core.py --list [--part part-001]   read the manifest, run nothing
 
 Commands run from the project root (the folder that holds .beacon/). A command is a
 string, run with the default shell, or an object {"run", "cwd", "shell", "env", "timeout"}.
@@ -282,6 +283,25 @@ def write_results(folder: Path, results: dict) -> None:
         ignore.write_text("results.json\nresults.json.tmp\n", encoding="utf-8")
 
 
+def list_plan(plan: dict, only: str | None) -> int:
+    """Print the declared commands and manual QA; nothing runs and results.json is untouched."""
+    if only and only not in plan:
+        raise ManifestError(f"Part not found in manifest: {only}")
+    parts = [only] if only else list(plan)
+    for part in parts:
+        say(f"== {part}")
+        for name, spec in plan[part].items():
+            say(f"  {name} ({spec['type']})")
+            for command in spec["commands"]:
+                say("    > " + describe(command))
+            for item in spec["manualQa"]:
+                say(f"    manual QA: {item}")
+            if not spec["commands"] and not spec["manualQa"]:
+                say("    (nothing declared)")
+    say(f"Manifest OK: {sum(len(plan[part]) for part in parts)} slice(s) in {len(parts)} part(s). Nothing was run.")
+    return 0
+
+
 def main(argv: list | None = None) -> int:
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")
@@ -292,8 +312,11 @@ def main(argv: list | None = None) -> int:
     parser.add_argument("--all", action="store_true", help="run every part in manifest order")
     parser.add_argument("--strict", action="store_true", help="fail non-design slices that declare no commands")
     parser.add_argument("--manifest", help="manifest path; defaults to manifest.json next to this script")
+    parser.add_argument("--list", action="store_true", help="check the manifest and list what each slice declares, without running anything")
     args = parser.parse_args(argv)
     try:
+        if args.list:
+            return list_plan(validate(load_manifest(find_manifest(args.manifest))), args.part)
         if args.all and (args.part or args.slice):
             raise ManifestError("Use --all without --part or --slice.")
         if args.slice and not args.part:

@@ -252,6 +252,30 @@ class Format2Test(BeaconStateTest):
         event = next(e for e in state["timeline"] if e["slice"] == "slice-001" and e["part"] == "part-002")
         self.assertEqual((event["date"], event["source"]), ("2026-01-12", "status"))
 
+    def test_estimated_completed_line_is_kept_as_a_guess(self):
+        files = dict(FORMAT_2)
+        files["done/part-002-login/part-002-slice-001-done-current.md"] = "Completed: 2026-01-11 (estimated: git)\n\n# x\n"
+        files["done/part-001-setup/part-001-done-todo.md"] = "Completed: 2026-01-04 (推定：slices)\n\n# part-001 TODO\n"
+        state = self.load(files)
+        self.assertNotIn("done-missing-completed", self.codes(state))
+        event = next(e for e in state["timeline"] if e["slice"] == "slice-001" and e["part"] == "part-002")
+        self.assertEqual((event["date"], event["source"]), ("2026-01-11", "estimated"))
+        closing = next(e for e in state["timeline"] if e["kind"] == "part-done" and e["part"] == "part-001")
+        self.assertEqual((closing["date"], closing["source"]), ("2026-01-04", "estimated"))  # not replaced by its slices
+
+    def test_as_format_previews_the_format_2_checks(self):
+        files = dict(FORMAT_2)
+        files["PLAN.md"] = FORMAT_2["PLAN.md"].replace("Beacon format: 2\n", "")
+        del files["done/part-002-login/part-002-slice-001-done-current.md"]
+        root = make_project(self.root, files)
+        plain = beacon_state.load_state(root)
+        self.assertIn("format-1", self.codes(plain))
+        self.assertNotIn("done-not-archived", self.codes(plain))
+        preview = beacon_state.load_state(root, as_format=2)
+        self.assertEqual(preview["format"], 1)
+        self.assertNotIn("format-1", self.codes(preview))
+        self.assertIn("done-not-archived", self.codes(preview))
+
 
 class SliceSpellingTest(unittest.TestCase):
     def one(self, text):

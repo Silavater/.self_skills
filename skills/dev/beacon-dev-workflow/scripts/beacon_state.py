@@ -582,7 +582,9 @@ def archive_date(path: Path, root: Path, recorded, git_dates: dict) -> tuple:
     head = read_head(path)
     labeled = LABELED_DATE.search(head)
     if labeled:
-        return labeled.group(1), "field"
+        end = head.find("\n", labeled.end())
+        line = head[labeled.start():end if end >= 0 else len(head)]
+        return labeled.group(1), "estimated" if re.search(r"estimated|推定", line, re.I) else "field"
     keyword, date = normalize_status(status_field(head.split("\n")), "slice")
     if date and (keyword == "done" or keyword in STOPPED):
         return date, "status"
@@ -617,7 +619,8 @@ def match_id(wanted, known):
 
 # --- state ------------------------------------------------------------------
 
-def load_state(root) -> dict:
+def load_state(root, as_format: int | None = None) -> dict:
+    """The state of root/.beacon. `as_format` checks the files as if PLAN declared that format."""
     root = Path(root).resolve()
     beacon = root / ".beacon"
     if not beacon.is_dir():
@@ -636,6 +639,7 @@ def load_state(root) -> dict:
 
     plan_path, current_path, backlog_path = beacon / "PLAN.md", beacon / "CURRENT.md", beacon / "BACKLOG.md"
     plan = parse_plan(read_text(plan_path)) if plan_path.is_file() else {"format": 1, "goal": "", "parts": []}
+    rules = as_format or plan["format"]
     snapshots, closings, closed_todos = done_files(beacon)
     git_dates = git_added_dates(root) if snapshots or closings or closed_todos else {}
     folders: dict = {}
@@ -733,7 +737,7 @@ def load_state(root) -> dict:
         status = item["status"] if item else "deferred" if shelved else None
         finished = status == "done" or status in STOPPED
         date, source = archive_date(path, root, item["date"] if item and finished else None, git_dates)
-        if source != "field":
+        if source not in ("field", "estimated"):
             undated.append(path)
         timeline.append({
             "date": date, "source": source, "kind": "slice-stopped" if status in STOPPED else "slice-done", "part": part_key,
@@ -743,7 +747,7 @@ def load_state(root) -> dict:
         for item in part["slices"]:
             if item["status"] != "done" or (part["key"], item["id"]) in claimed:
                 continue
-            if plan["format"] >= 2:
+            if rules >= 2:
                 warn("done-not-archived", root / part["todo"], where=f"{part['key']}-{item['id']}")
             if item["date"]:
                 timeline.append({"date": item["date"], "source": "status", "kind": "slice-done", "part": part["key"],
@@ -754,10 +758,10 @@ def load_state(root) -> dict:
             continue
         stated = part["date"] if part["status"] == "done" else None
         date, source = archive_date(path, root, stated, git_dates) if path else (stated, "status" if stated else "unknown")
-        if path and source != "field":
+        if path and source not in ("field", "estimated"):
             undated.append(path)
         slice_dates = [e["date"] for e in timeline if e["part"] == part["key"] and e["kind"] == "slice-done" and e["date"]]
-        if slice_dates and source not in ("field", "status"):
+        if slice_dates and source not in ("field", "status", "estimated"):
             date, source = max(slice_dates), "slices"
         timeline.append({"date": date, "source": source, "kind": "part-done", "part": part["key"], "slice": None,
                          "title": part["name"], "path": relative(path)})
@@ -769,7 +773,7 @@ def load_state(root) -> dict:
             if item["status"] in OPEN and ((part["key"], item["id"]) in claimed or part["status"] == "done"):
                 code = "archived-not-done" if (part["key"], item["id"]) in claimed else "open-slice-in-done-part"
                 warn(code, root / part["todo"], where=f"{part['key']}-{item['id']}", raw=item["statusRaw"])
-    if undated and plan["format"] >= 2:
+    if undated and rules >= 2:
         for path in sorted(set(undated)):
             warn("done-missing-completed", path)
     elif undated:
@@ -787,7 +791,7 @@ def load_state(root) -> dict:
     order = ("part-done", "slice-done", "slice-stopped", "incident-resolved", "incident-open", "backlog-raised")
     timeline.sort(key=lambda e: (e["date"] or "", -order.index(e["kind"]), e["part"] or "", e["slice"] or ""), reverse=True)
 
-    if plan["format"] < 2:
+    if rules < 2:
         warn("format-1", plan_path if plan_path.is_file() else None)
     all_slices = [s for part in parts for s in part["slices"]]
     return {

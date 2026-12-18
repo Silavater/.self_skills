@@ -57,6 +57,21 @@ class UnitTestCoreTest(unittest.TestCase):
         self.assertEqual([c["status"] for c in record["commands"]], ["passed", "passed"])
         self.assertIn("results.json", (self.verification / ".gitignore").read_text(encoding="utf-8"))
 
+    def test_list_shows_what_is_declared_and_runs_nothing(self):
+        marker = self.root / "ran.txt"
+        self.write_manifest({
+            "slice-001": {"commands": [py_command(f"open(r'{marker}', 'w').write('x')")], "manualQa": ["打開頁面看一眼"]},
+            "slice-002": {"type": "design"},
+        })
+        proc = self.run_core("--list")
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        for text in ("== part-001", "slice-001 (implementation)", "> ", "manual QA: 打開頁面看一眼", "slice-002 (design)",
+                     "(nothing declared)", "Manifest OK: 2 slice(s) in 1 part(s). Nothing was run."):
+            self.assertIn(text, proc.stdout)
+        self.assertFalse(marker.exists())
+        self.assertFalse((self.verification / "results.json").exists())
+        self.assertEqual(self.run_core("--list", "--part", "part-009").returncode, 2)
+
     def test_failing_command_exits_1_and_records_the_exit_code(self):
         self.write_manifest({"slice-001": {"commands": ["exit 3"]}})
         proc = self.run_core("--part", "part-001", "--slice", "slice-001")

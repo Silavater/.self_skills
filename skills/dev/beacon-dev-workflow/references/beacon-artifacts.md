@@ -42,6 +42,7 @@ Do not add optional `decisions/` or `reports/` unless the current project explic
 
 - `Beacon format: 2` on the line under the PLAN title marks this format. A PLAN without it is format 1.
 - In a format 1 project, write new or changed files with the current templates, but do not rewrite older files unless the user asks. Rewriting many artifacts at once is broad rework (see Hard Stops in `SKILL.md`).
+- To migrate, run `scripts/migrate_beacon.py` as S18 in `references/scenarios.md` describes. It lists the changes first and writes nothing without `--apply`. A finish date it could only guess is written as `Completed: YYYY-MM-DD (estimated: <source>)`.
 
 ## Status Vocabulary
 
